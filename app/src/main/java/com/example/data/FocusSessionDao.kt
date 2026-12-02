@@ -15,6 +15,9 @@ interface FocusSessionDao {
     @Query("SELECT * FROM focus_sessions WHERE isActive = 1 LIMIT 1")
     suspend fun getActiveSessionSync(): FocusSession?
 
+    @Query("UPDATE focus_sessions SET isActive = 0, isStrict = 0, sessionStatus = 'Ended Early' WHERE isActive = 1")
+    suspend fun clearAllActiveSessions()
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSession(session: FocusSession)
 

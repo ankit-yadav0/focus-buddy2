@@ -579,7 +579,15 @@ fun AppUsageQuotaScreen(
 
     val longTermBlocks by viewModel.allLongTermBlocks.collectAsStateWithLifecycle()
     val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
+    val isStrictActive by viewModel.isStrictModeActive.collectAsStateWithLifecycle()
     var showAddQuotaDialog by remember { mutableStateOf(false) }
+    var editingQuotaBlock by remember { mutableStateOf<com.example.data.LongTermBlock?>(null) }
+
+    LaunchedEffect(Unit) {
+        viewModel.actionBlockedMessage.collect { msg ->
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -995,12 +1003,40 @@ fun AppUsageQuotaScreen(
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = quotaLabel,
-                                        color = if (quotaProgress >= 1f) NeonMagenta else Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.5.sp
-                                    )
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = quotaLabel,
+                                            color = if (quotaProgress >= 1f) NeonMagenta else Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.5.sp
+                                        )
+                                        if (!isStrictActive) {
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                IconButton(
+                                                    onClick = { editingQuotaBlock = block },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Edit,
+                                                        contentDescription = "Edit Quota",
+                                                        tint = NeonCyan,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { viewModel.removeLongTermBlock(block.id) },
+                                                    modifier = Modifier.size(28.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Delete,
+                                                        contentDescription = "Delete Quota",
+                                                        tint = NeonMagenta,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 NeonGradientProgressBar(
@@ -1137,6 +1173,34 @@ fun AppUsageQuotaScreen(
                     Text("Cancel", color = TextSecondary)
                 }
             }
+        )
+    }
+
+    editingQuotaBlock?.let { blockToEdit ->
+        AddLongTermBlockDialog(
+            installedApps = installedApps,
+            onDismiss = { editingQuotaBlock = null },
+            onConfirm = { type, target, label, reason, start, end, dailyLimitSeconds ->
+                viewModel.updateLongTermBlock(
+                    id = blockToEdit.id,
+                    type = type,
+                    target = target,
+                    targetLabel = label,
+                    reason = reason,
+                    startDate = start,
+                    endDate = end,
+                    dailyLimitSeconds = dailyLimitSeconds
+                )
+                editingQuotaBlock = null
+            },
+            isEditMode = true,
+            initialBlockType = "APP",
+            initialTarget = blockToEdit.target,
+            initialLabel = blockToEdit.targetLabel,
+            initialReason = blockToEdit.reason,
+            initialStartDate = blockToEdit.startDate,
+            initialEndDate = blockToEdit.endDate,
+            initialDailyLimitSeconds = blockToEdit.dailyLimitSeconds
         )
     }
 }

@@ -32,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.FocusSession
+import com.example.data.LongTermBlock
+import com.example.data.WebsiteBlock
 import com.example.ui.components.NeonGradientProgressBar
 import com.example.ui.components.RealAppIconBadge
 import com.example.ui.components.RealAppUsageItem
@@ -65,8 +67,12 @@ fun BlocksProgressScreen(
 ) {
     val longTermBlocks by viewModel.allLongTermBlocks.collectAsStateWithLifecycle()
     val websiteBlocks by viewModel.allWebsiteBlocks.collectAsStateWithLifecycle()
+    val isStrictActive by viewModel.isStrictModeActive.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
 
     var showAddLongTermBlockDialog by remember { mutableStateOf(false) }
+    var editingAppBlock by remember { mutableStateOf<LongTermBlock?>(null) }
+    var editingWebsiteBlock by remember { mutableStateOf<WebsiteBlock?>(null) }
     var scheduleJustAdded by remember { mutableStateOf(false) }
     var showBatteryOptimizationDialog by remember { mutableStateOf(false) }
     var isAutoTriggered by remember { mutableStateOf(false) }
@@ -157,6 +163,13 @@ fun BlocksProgressScreen(
                     onBatteryGuidanceClick = {
                         isAutoTriggered = false
                         showBatteryOptimizationDialog = true
+                    },
+                    isStrictModeActive = isStrictActive,
+                    onEditBlockClick = { block ->
+                        if (!isStrictActive) editingAppBlock = block
+                    },
+                    onEditWebsiteBlockClick = { webBlock ->
+                        if (!isStrictActive) editingWebsiteBlock = webBlock
                     }
                 )
 
@@ -169,7 +182,7 @@ fun BlocksProgressScreen(
 
     if (showAddLongTermBlockDialog) {
         AddLongTermBlockDialog(
-            installedApps = viewModel.installedApps.collectAsStateWithLifecycle().value,
+            installedApps = installedApps,
             onDismiss = { showAddLongTermBlockDialog = false },
             onConfirm = { type, target, label, reason, start, end, dailyLimitSeconds ->
                 if (type == "APP") {
@@ -180,6 +193,62 @@ fun BlocksProgressScreen(
                 showAddLongTermBlockDialog = false
                 scheduleJustAdded = true
             }
+        )
+    }
+
+    editingAppBlock?.let { blockToEdit ->
+        AddLongTermBlockDialog(
+            installedApps = installedApps,
+            onDismiss = { editingAppBlock = null },
+            onConfirm = { type, target, label, reason, start, end, dailyLimitSeconds ->
+                viewModel.updateLongTermBlock(
+                    id = blockToEdit.id,
+                    type = type,
+                    target = target,
+                    targetLabel = label,
+                    reason = reason,
+                    startDate = start,
+                    endDate = end,
+                    dailyLimitSeconds = dailyLimitSeconds
+                )
+                editingAppBlock = null
+            },
+            isEditMode = true,
+            initialBlockType = "APP",
+            initialTarget = blockToEdit.target,
+            initialLabel = blockToEdit.targetLabel,
+            initialReason = blockToEdit.reason,
+            initialStartDate = blockToEdit.startDate,
+            initialEndDate = blockToEdit.endDate,
+            initialDailyLimitSeconds = blockToEdit.dailyLimitSeconds
+        )
+    }
+
+    editingWebsiteBlock?.let { webToEdit ->
+        AddLongTermBlockDialog(
+            installedApps = installedApps,
+            onDismiss = { editingWebsiteBlock = null },
+            onConfirm = { type, target, label, reason, start, end, dailyLimitSeconds ->
+                viewModel.updateWebsiteBlock(
+                    id = webToEdit.id,
+                    type = type,
+                    target = target,
+                    targetLabel = label,
+                    reason = reason,
+                    startDate = start,
+                    endDate = end,
+                    dailyLimitSeconds = dailyLimitSeconds
+                )
+                editingWebsiteBlock = null
+            },
+            isEditMode = true,
+            initialBlockType = "WEBSITE",
+            initialTarget = webToEdit.domain,
+            initialLabel = webToEdit.domain,
+            initialReason = webToEdit.reason,
+            initialStartDate = webToEdit.startDate,
+            initialEndDate = webToEdit.endDate,
+            initialDailyLimitSeconds = null
         )
     }
 

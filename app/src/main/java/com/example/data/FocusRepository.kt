@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.Context
 import com.example.FocusApplication
 import com.example.TrustedClock
 import com.example.widget.FocusAppWidgetProvider
@@ -50,6 +51,48 @@ class FocusRepository(
     suspend fun updateSchedule(schedule: StrictSchedule) = strictScheduleDao.updateSchedule(schedule)
     suspend fun deleteSchedule(id: Int) = strictScheduleDao.deleteSchedule(id)
     suspend fun getScheduleById(id: Int): StrictSchedule? = strictScheduleDao.getScheduleById(id)
+
+    /**
+     * One-time Strict Mode reset on installing the new APK (v10):
+     * Immediately turns off any active Strict Mode session, Morning Lock, or scheduled Strict session
+     * while leaving all Blocked Apps, Long-Term Blocks, Website Blocks, Blocked Keywords, and App Locks 100% untouched.
+     */
+    suspend fun performOneTimeStrictModeResetV10(context: Context): Boolean = sessionMutex.withLock {
+        val prefs = context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("one_time_strict_mode_reset_v10", false)) {
+            return@withLock false
+        }
+        prefs.edit()
+            .putBoolean("one_time_strict_mode_reset_v10", true)
+            .putBoolean("was_strict_mode_active", false)
+            .apply()
+        try {
+            context.getSharedPreferences("trusted_clock", Context.MODE_PRIVATE).edit().clear().apply()
+        } catch (_: Exception) {}
+        try {
+            saveSetting("strict_bypass_requested_at", "0")
+            saveSetting("strict_require_password", "false")
+            saveSetting("morning_lock_enabled", "false")
+            saveSetting("banking_pause_enabled", "false")
+            val schedules = strictScheduleDao.getAllSchedulesSync()
+            for (s in schedules) {
+                if (s.isEnabled) {
+                    try { com.example.scheduler.AlarmScheduler.cancelWindow(context, s.id) } catch (_: Exception) {}
+                    strictScheduleDao.updateSchedule(s.copy(isEnabled = false))
+                }
+            }
+        } catch (_: Exception) {}
+        try {
+            val active = focusSessionDao.getActiveSessionSync()
+            if (active != null && active.isActive) {
+                val now = TrustedClock.now()
+                finalizeSession(active.copy(isStrict = false), "Ended Early", now)
+            }
+            focusSessionDao.clearAllActiveSessions()
+        } catch (_: Exception) {}
+        FocusApplication.instanceOrNull()?.let { FocusAppWidgetProvider.requestUpdate(it) }
+        return@withLock true
+    }
 
     suspend fun startScheduledStrictSession(scheduleId: Int, durationMinutes: Int) {
         startFocusSession(durationMinutes, isStrict = true, origin = "SCHEDULE:$scheduleId")

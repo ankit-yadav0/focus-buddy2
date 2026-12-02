@@ -154,7 +154,7 @@ class FocusAccessibilityService : AccessibilityService() {
     private var unlockedPackage: String? = null
     private var unlockedLeftAtMs = 0L
 
-    // Daily time-quota tracking
+    // Daily time-quota tracking (Long-Term App Blocks)
     private var quotaTrackingBlockId: Int? = null
     private var quotaTrackingPackage: String? = null
     private var quotaTrackingStartMs: Long = 0L
@@ -164,6 +164,14 @@ class FocusAccessibilityService : AccessibilityService() {
     private val quotaPersistMutex = Mutex()
     private val quotaAccountedUntil = HashMap<Int, Long>()
 
+    // Daily time-quota tracking for YouTube Shorts & Instagram Reels scrolling
+    private var shortFormTrackingKey: String? = null // "youtube_shorts" or "instagram_reels"
+    private var shortFormTrackingPackage: String? = null
+    private var shortFormTrackingStartMs: Long = 0L
+    private var shortFormTickerJob: Job? = null
+    private val shortFormMutex = Mutex()
+    private val shortFormAccountedUntil = HashMap<String, Long>()
+
     private var screenOffReceiverRegistered = false
     private val screenOffReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
@@ -172,6 +180,7 @@ class FocusAccessibilityService : AccessibilityService() {
                 unlockedLeftAtMs = 0L
                 mindfulPassUntilMs.clear()
                 stopQuotaTrackingAndPersist()
+                stopShortFormTrackingAndPersist()
             }
         }
     }
@@ -205,6 +214,21 @@ class FocusAccessibilityService : AccessibilityService() {
         
         try {
             val repository = (application as FocusApplication).repository
+
+            // Run one-time v10 Strict Mode reset immediately on service startup
+            serviceScope.launch(Dispatchers.IO) {
+                try {
+                    val didReset = repository.performOneTimeStrictModeResetV10(applicationContext)
+                    if (didReset) {
+                        isSessionActive = false
+                        isSessionStrict = false
+                        sessionEndTime = 0L
+                        removeOverlay()
+                    }
+                } catch (e: Exception) {
+                    Log.e("FocusService", "Error performing v10 strict mode reset in service", e)
+                }
+            }
 
             // Observe active session
             serviceScope.launch {
@@ -675,6 +699,27 @@ class FocusAccessibilityService : AccessibilityService() {
         return cal.timeInMillis.coerceAtLeast(now + 60_000L)
     }
 
+    private fun getEndOfTodayTrustedMillis(now: Long): Long {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = now
+            set(Calendar.HOUR_OF_DAY, 23)
+            set(Calendar.MINUTE, 59)
+            set(Calendar.SECOND, 59)
+            set(Calendar.MILLISECOND, 999)
+        }
+        return cal.timeInMillis.coerceAtLeast(now + 60_000L)
+    }
+
+    private fun formatMinutesLabel(totalMinutes: Int): String {
+        val h = totalMinutes / 60
+        val m = totalMinutes % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "${m}m"
+        }
+    }
+
     /**
      * Automatically starts a real Strict Mode Focus Session running until 9:00 AM if
      * Morning Lock is enabled and current time is inside 5:00 AM – 9:00 AM.
@@ -770,6 +815,14 @@ class FocusAccessibilityService : AccessibilityService() {
             stopQuotaTrackingAndPersist()
         }
 
+        // If a short-form (Shorts/Reels) tracked app is no longer in the foreground, stop the short-form ticker and persist.
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            shortFormTrackingPackage != null && shortFormTrackingPackage != packageName &&
+            !isTransientSystemPackage(packageName)
+        ) {
+            stopShortFormTrackingAndPersist()
+        }
+
         if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             unlockedPackage != null && unlockedPackage != packageName &&
             packageName != applicationContext.packageName &&
@@ -803,7 +856,7 @@ class FocusAccessibilityService : AccessibilityService() {
             prefs.getBoolean("whatsapp_block_status", false)
 
         val readsScreenText = SYSTEM_GUARD_PACKAGES.contains(packageName) ||
-            (isStrictModeActive && isContentBlockEnabled(packageName)) ||
+            isContentBlockEnabled(packageName) ||
             ytStudyModeOn ||
             waChatOnlyOn ||
             hasKeywordBlockingForPkg
@@ -1014,11 +1067,12 @@ class FocusAccessibilityService : AccessibilityService() {
                 }
             }
 
-            // 4. Content-Level Blocking & Study Mode
-            val ytShortsBlocked = isStrictModeActive && prefs.getBoolean("youtube_block_shorts", false)
+            // 4. Content-Level Blocking, Daily Shorts/Reels Scroll Timers & YouTube Study Mode
+            val ytShortsEnabled = prefs.getBoolean("youtube_block_shorts", false)
+            val ytShortsLimitMin = prefs.getInt("youtube_shorts_limit_minutes", 0)
             val ytStudyMode = prefs.getBoolean("youtube_study_mode", false)
 
-            if (packageName == "com.google.android.youtube" && (ytShortsBlocked || ytStudyMode)) {
+            if (packageName == "com.google.android.youtube" && (ytShortsEnabled || ytStudyMode)) {
                 val hasShortsClass = event.className?.toString()?.lowercase()?.contains("shorts") == true ||
                                      event.className?.toString()?.lowercase()?.contains("reel") == true
                 val hasShortsId = checkNodeForShortsSpecifics(nodeToUse)
@@ -1028,9 +1082,31 @@ class FocusAccessibilityService : AccessibilityService() {
                 val isShortsDetected = hasShortsDescription || hasShortsId || hasShortsClass
 
                 if (isShortsDetected) {
-                    Log.d("FocusService", "Content-Level Block: YouTube Shorts detected")
-                    triggerContentBlockActivity(packageName, "YouTube Shorts", effectiveSessionEndTime)
-                    return
+                    if (ytShortsEnabled && ytShortsLimitMin > 0) {
+                        val usedMillis = getShortFormUsedMillisToday("youtube_shorts")
+                        val limitMillis = ytShortsLimitMin * 60_000L
+                        if (usedMillis >= limitMillis) {
+                            Log.d("FocusService", "Content-Level Block: YouTube Shorts daily limit ($ytShortsLimitMin min) reached")
+                            stopShortFormTrackingAndPersist()
+                            triggerContentBlockActivity(
+                                packageName,
+                                "YouTube Shorts • Daily Limit (${formatMinutesLabel(ytShortsLimitMin)}) Over",
+                                getEndOfTodayTrustedMillis(now)
+                            )
+                            return
+                        } else {
+                            startShortFormTracking("youtube_shorts", packageName, "YouTube Shorts")
+                            return
+                        }
+                    } else {
+                        Log.d("FocusService", "Content-Level Block: YouTube Shorts detected")
+                        stopShortFormTrackingAndPersist()
+                        val endTs = if (effectiveSessionEndTime > 0L) effectiveSessionEndTime else getEndOfTodayTrustedMillis(now)
+                        triggerContentBlockActivity(packageName, "YouTube Shorts", endTs)
+                        return
+                    }
+                } else if (nodeToUse != null && shortFormTrackingKey == "youtube_shorts") {
+                    stopShortFormTrackingAndPersist()
                 }
 
                 if (ytStudyMode && nodeToUse != null) {
@@ -1040,14 +1116,10 @@ class FocusAccessibilityService : AccessibilityService() {
                     }
 
                     // 2. Check if the video player is ALREADY in Full Screen (Landscape) mode FIRST.
-                    // Note: Service.resources.configuration.orientation stays PORTRAIT when system Auto-Rotate is OFF,
-                    // so we check Full-Screen-only nodes and full-screen player bounds!
                     val isAlreadyFullScreen = isYouTubeAlreadyInFullScreen(nodeToUse, screenTexts)
                     if (isAlreadyFullScreen) {
                         lastYouTubeVideoOpenMs = now
                         lastYouTubeFullScreenActiveMs = now
-                        // Do NOT click fullscreen_button (which is "Exit full screen" in landscape!)
-                        // and do NOT tap or swipe the player surface! Let the student watch & adjust quality/speed in peace.
                         return
                     }
 
@@ -1062,8 +1134,6 @@ class FocusAccessibilityService : AccessibilityService() {
                         val recentlyExitedFullScreenOnSameVideo = !isNewVideo && (now - lastYouTubeFullScreenActiveMs < 8_000L)
 
                         if (!recentlyExitedFullScreenOnSameVideo && now - lastYouTubeFullscreenClickMs > 2800L) {
-                            // Only click "Enter full screen" if the button is currently visible on screen;
-                            // if controls are hidden, schedulePortraitToFullscreenCheck() taps the portrait player once to reveal it.
                             if (clickYouTubeEnterFullscreenOnly(nodeToUse, requireVisible = true)) {
                                 lastYouTubeFullscreenClickMs = now
                                 if (currentTitle.isNotEmpty()) lastAutoRotatedVideoTitle = currentTitle
@@ -1096,7 +1166,6 @@ class FocusAccessibilityService : AccessibilityService() {
                     // 5. Block YouTube Home Feed recommendations (or auto-open Search)
                     val inSearchTransition = (now - lastYouTubeSearchActiveMs < 10_000L)
                     if (!inSearchTransition && isYouTubeHomeFeedActive(nodeToUse, screenTexts)) {
-                        // First try to auto-open YouTube Search so the student lands directly on lecture search
                         if (now - lastYouTubeSearchAutoClickMs > 2200L && clickYouTubeSearchButton(nodeToUse)) {
                             lastYouTubeSearchAutoClickMs = now
                             lastYouTubeSearchActiveMs = now
@@ -1104,39 +1173,61 @@ class FocusAccessibilityService : AccessibilityService() {
                             return
                         }
                         Log.d("FocusService", "YouTube Study Mode: Home feed recommendations blocked")
+                        val endTs = if (effectiveSessionEndTime > 0L) effectiveSessionEndTime else getEndOfTodayTrustedMillis(now)
                         triggerContentBlockActivity(
                             packageName,
                             "YouTube Home Feed (Study Mode — Use Search for Lectures)",
-                            effectiveSessionEndTime
+                            endTs
                         )
                         return
                     }
                 }
             }
 
-            if (isStrictModeActive) {
-                if (packageName == "com.instagram.android" && prefs.getBoolean("instagram_block_reels", false)) {
-                    val isReels = event.className?.toString()?.lowercase()?.contains("clips") == true ||
-                            event.className?.toString()?.lowercase()?.contains("reels") == true ||
-                            checkNodeForIdKeyword(nodeToUse, "clips") ||
-                            checkNodeForIdKeyword(nodeToUse, "reels") ||
-                            checkNodeForReelsSpecifics(nodeToUse)
-                    if (isReels) {
+            // Instagram Reels Block & Daily Scroll Timer
+            val igReelsEnabled = prefs.getBoolean("instagram_block_reels", false)
+            val igReelsLimitMin = prefs.getInt("instagram_reels_limit_minutes", 0)
+            if (packageName == "com.instagram.android" && igReelsEnabled) {
+                val isReels = isInstagramReelsActive(nodeToUse, event.className?.toString())
+                if (isReels) {
+                    if (igReelsLimitMin > 0) {
+                        val usedMillis = getShortFormUsedMillisToday("instagram_reels")
+                        val limitMillis = igReelsLimitMin * 60_000L
+                        if (usedMillis >= limitMillis) {
+                            Log.d("FocusService", "Content-Level Block: Instagram Reels daily limit ($igReelsLimitMin min) reached")
+                            stopShortFormTrackingAndPersist()
+                            triggerContentBlockActivity(
+                                packageName,
+                                "Instagram Reels • Daily Limit (${formatMinutesLabel(igReelsLimitMin)}) Over",
+                                getEndOfTodayTrustedMillis(now)
+                            )
+                            return
+                        } else {
+                            startShortFormTracking("instagram_reels", packageName, "Instagram Reels")
+                            return
+                        }
+                    } else {
                         Log.d("FocusService", "Content-Level Block: Instagram Reels detected")
-                        triggerContentBlockActivity(packageName, "Instagram Reels", effectiveSessionEndTime)
+                        stopShortFormTrackingAndPersist()
+                        val endTs = if (effectiveSessionEndTime > 0L) effectiveSessionEndTime else getEndOfTodayTrustedMillis(now)
+                        triggerContentBlockActivity(packageName, "Instagram Reels", endTs)
                         return
                     }
+                } else if (nodeToUse != null && shortFormTrackingKey == "instagram_reels") {
+                    stopShortFormTrackingAndPersist()
                 }
+            }
 
-                if (packageName == "com.snapchat.android" && prefs.getBoolean("snapchat_block_spotlight", false)) {
-                    val isSpotlight = event.className?.toString()?.lowercase()?.contains("spotlight") == true ||
-                            checkNodeForIdKeyword(nodeToUse, "spotlight") ||
-                            checkNodeForSpotlightSpecifics(nodeToUse)
-                    if (isSpotlight) {
-                        Log.d("FocusService", "Content-Level Block: Snapchat Spotlight detected")
-                        triggerContentBlockActivity(packageName, "Snapchat Spotlight", effectiveSessionEndTime)
-                        return
-                    }
+            // Snapchat Spotlight Block
+            if (packageName == "com.snapchat.android" && prefs.getBoolean("snapchat_block_spotlight", false)) {
+                val isSpotlight = event.className?.toString()?.lowercase()?.contains("spotlight") == true ||
+                        checkNodeForIdKeyword(nodeToUse, "spotlight") ||
+                        checkNodeForSpotlightSpecifics(nodeToUse)
+                if (isSpotlight) {
+                    Log.d("FocusService", "Content-Level Block: Snapchat Spotlight detected")
+                    val endTs = if (effectiveSessionEndTime > 0L) effectiveSessionEndTime else getEndOfTodayTrustedMillis(now)
+                    triggerContentBlockActivity(packageName, "Snapchat Spotlight", endTs)
+                    return
                 }
             }
 
@@ -1203,7 +1294,7 @@ class FocusAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** True when any Strict Mode content-level toggle for this app is on. */
+    /** True when any content-level toggle for this app is on. */
     private fun isContentBlockEnabled(packageName: String): Boolean {
         val prefs = getSharedPreferences("focuss_buddy_settings", MODE_PRIVATE)
         return when {
@@ -1218,6 +1309,156 @@ class FocusAccessibilityService : AccessibilityService() {
             else -> false
         }
     }
+
+    // ---- Short-Form (YouTube Shorts & Instagram Reels) Daily Scroll Timer ----
+    private fun getShortFormUsedMillisToday(key: String): Long {
+        val prefs = getSharedPreferences("focuss_buddy_settings", MODE_PRIVATE)
+        val today = currentEpochDay()
+        val resetDay = prefs.getLong("${key}_reset_epoch_day", 0L)
+        return if (resetDay != today) {
+            prefs.edit()
+                .putLong("${key}_used_millis_today", 0L)
+                .putLong("${key}_reset_epoch_day", today)
+                .apply()
+            0L
+        } else {
+            prefs.getLong("${key}_used_millis_today", 0L).coerceAtLeast(0L)
+        }
+    }
+
+    private fun startShortFormTracking(key: String, pkg: String, label: String) {
+        if (shortFormTrackingKey == key && shortFormTickerJob?.isActive == true) {
+            return
+        }
+        if (shortFormTrackingKey != null && shortFormTrackingKey != key) {
+            stopShortFormTrackingAndPersist()
+        }
+        shortFormTrackingKey = key
+        shortFormTrackingPackage = pkg
+        shortFormTrackingStartMs = TrustedClock.now()
+
+        shortFormTickerJob?.cancel()
+        shortFormTickerJob = serviceScope.launch {
+            while (true) {
+                delay(1_000L)
+                val currentKey = shortFormTrackingKey ?: break
+                val currentPkg = shortFormTrackingPackage ?: break
+                val currentStart = shortFormTrackingStartMs
+
+                // Verify the user is still inside YouTube Shorts or Instagram Reels
+                val root = try { rootInActiveWindow } catch (e: Exception) { null }
+                if (root != null) {
+                    val fgPkg = root.packageName?.toString()
+                    if (fgPkg != null && fgPkg != currentPkg && !isTransientSystemPackage(fgPkg)) {
+                        @Suppress("DEPRECATION")
+                        root.recycle()
+                        stopShortFormTrackingAndPersist()
+                        break
+                    }
+                    if (fgPkg == currentPkg) {
+                        val stillInShortForm = if (currentKey == "youtube_shorts") {
+                            val texts = mutableListOf<String>()
+                            collectScreenText(root, texts, 0)
+                            checkNodeForShortsSpecifics(root) || texts.any {
+                                it.contains("shorts player", ignoreCase = true) || it.contains("reel player", ignoreCase = true)
+                            }
+                        } else {
+                            isInstagramReelsActive(root, null)
+                        }
+                        @Suppress("DEPRECATION")
+                        root.recycle()
+                        if (!stillInShortForm) {
+                            stopShortFormTrackingAndPersist()
+                            break
+                        }
+                    } else {
+                        @Suppress("DEPRECATION")
+                        root.recycle()
+                    }
+                }
+
+                val limitMin = persistShortFormProgress(currentKey, currentStart)
+                if (limitMin != null && limitMin > 0) {
+                    shortFormTrackingKey = null
+                    shortFormTrackingPackage = null
+                    shortFormTickerJob = null
+                    triggerContentBlockActivity(
+                        currentPkg,
+                        "$label • Daily Limit (${formatMinutesLabel(limitMin)}) Over",
+                        getEndOfTodayTrustedMillis(TrustedClock.now())
+                    )
+                    break
+                }
+            }
+        }
+    }
+
+    /**
+     * Persists elapsed short-form scrolling milliseconds and returns the limit in minutes
+     * if the daily limit has just been reached/exceeded (or null if still within limit).
+     */
+    private suspend fun persistShortFormProgress(key: String, startMs: Long): Int? {
+        val windowEnd = TrustedClock.now()
+        return shortFormMutex.withLock {
+            val accountedUntil = shortFormAccountedUntil[key] ?: 0L
+            val elapsedMillis = (windowEnd - maxOf(startMs, accountedUntil)).coerceAtLeast(0L)
+            shortFormAccountedUntil[key] = maxOf(windowEnd, accountedUntil)
+
+            val prefs = getSharedPreferences("focuss_buddy_settings", MODE_PRIVATE)
+            val limitMinutes = prefs.getInt("${key}_limit_minutes", 0)
+            val today = currentEpochDay()
+            val resetDay = prefs.getLong("${key}_reset_epoch_day", 0L)
+            val baseMillis = if (resetDay != today) 0L else prefs.getLong("${key}_used_millis_today", 0L).coerceAtLeast(0L)
+            val newMillis = baseMillis + elapsedMillis
+
+            prefs.edit()
+                .putLong("${key}_used_millis_today", newMillis)
+                .putLong("${key}_reset_epoch_day", today)
+                .apply()
+
+            if (shortFormTrackingKey == key) {
+                shortFormTrackingStartMs = windowEnd
+            }
+
+            if (limitMinutes > 0 && newMillis >= limitMinutes * 60_000L) {
+                limitMinutes
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun stopShortFormTrackingAndPersist() {
+        shortFormTickerJob?.cancel()
+        shortFormTickerJob = null
+
+        val key = shortFormTrackingKey
+        val startMs = shortFormTrackingStartMs
+
+        shortFormTrackingKey = null
+        shortFormTrackingPackage = null
+
+        if (key != null) {
+            serviceScope.launch {
+                try {
+                    persistShortFormProgress(key, startMs)
+                } catch (e: Exception) {
+                    Log.e("FocusService", "Error persisting short-form scroll progress", e)
+                }
+            }
+        }
+    }
+
+    private fun isInstagramReelsActive(root: AccessibilityNodeInfo?, eventClassName: String?): Boolean {
+        val cls = eventClassName?.lowercase() ?: ""
+        if (cls.contains("clips") || cls.contains("reels")) return true
+        if (root == null) return false
+        if (checkNodeForReelsSpecifics(root)) return true
+        if (checkNodeForIdKeyword(root, "clips") || checkNodeForIdKeyword(root, "reels")) return true
+        if (isSelectedTabMatching(root, "Reels")) return true
+        return false
+    }
+    // --------------------------------------------------------------------------
 
     private fun findPortraitWatchVideoTitle(screenTexts: List<String>): String {
         val ignored = setOf(
@@ -1269,10 +1510,6 @@ class FocusAccessibilityService : AccessibilityService() {
         ) {
             return true
         }
-        // Check the actual screen bounds of the video player view:
-        // In Portrait Watch mode, the player is at the top of the screen (height < 48% of window height).
-        // In Full Screen mode (with controls hidden), the player fills the entire window (or width > height)
-        // and no Portrait watch metadata (Subscribe / Comments / watch_next_results) is visible below it.
         val rootRect = android.graphics.Rect()
         root.getBoundsInScreen(rootRect)
         val playerRect = findVisiblePlayerBounds(root)
@@ -1323,8 +1560,6 @@ class FocusAccessibilityService : AccessibilityService() {
 
     /**
      * Detects when a real video watch page is open in Portrait mode (and NOT Full Screen or an inline home-feed preview).
-     * In Portrait Watch mode, the "Subscribe"/"Subscribed" button and "Comments" preview / action row are visible
-     * below the player (or the top-third 16:9 player is open above watch_next_results), whereas in Full Screen they are hidden.
      */
     private fun isYouTubePortraitWatchScreen(root: AccessibilityNodeInfo, screenTexts: List<String>): Boolean {
         if (hasExitFullscreenNode(root)) return false
@@ -1349,7 +1584,6 @@ class FocusAccessibilityService : AccessibilityService() {
         } || checkVisibleNodeForIdKeyword(root, "watch_next_results")
         if (hasVisibleSubscribeBtn && hasVisibleCommentsOrWatchActions) return true
 
-        // Also catch the first 1 second of Portrait video loading (when gray skeletons are shown below the top player)
         val rootRect = android.graphics.Rect()
         root.getBoundsInScreen(rootRect)
         val playerRect = findVisiblePlayerBounds(root)
@@ -1507,12 +1741,10 @@ class FocusAccessibilityService : AccessibilityService() {
             val text = node.text?.toString()?.trim() ?: ""
             if (text.length >= 4) {
                 if (isBrowser) {
-                    // In browser WebView, check visible headings/titles (longer than 5 chars, not browser chrome buttons)
                     if (!id.contains("button") && !id.contains("tab") && !id.contains("menu") && text.length >= 6) {
                         out.add(text)
                     }
                 } else {
-                    // In YouTube, only check search query box or video title views
                     val isSearchOrTitle = id.contains("search_query") ||
                         id.contains("search_edit_text") ||
                         id.contains("video_title") ||
@@ -1614,8 +1846,6 @@ class FocusAccessibilityService : AccessibilityService() {
                         lastYouTubeFullscreenClickMs = TrustedClock.now()
                         return@launch
                     }
-                    // ONLY tap the player surface when confirmed in Portrait Watch Mode (Subscribe + Comments visible below)
-                    // so the hidden "Enter full screen" button appears on the Portrait player.
                     clickYouTubePlayerSurface(root1)
                 } finally {
                     root1.recycle()
@@ -1659,10 +1889,6 @@ class FocusAccessibilityService : AccessibilityService() {
         return false
     }
 
-    /**
-     * If the user explicitly tapped the Comments row to open the expanded Comments engagement sheet,
-     * clicks its "Close" button so the sheet closes without interrupting the lecture video.
-     */
     private fun closeYouTubeEngagementPanelIfOpen(node: AccessibilityNodeInfo?, screenTexts: List<String>) {
         if (node == null) return
         val hasCommentsHeader = screenTexts.any { it.equals("Comments", ignoreCase = true) }
@@ -1784,7 +2010,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
                     val sessionBlocking = isSessionActive && now < sessionEndTime && blockedPackages.isNotEmpty()
                     val hasAppBlocks = longTermBlocks.any { it.type == "APP" }
-                    if (!sessionBlocking && !hasAppBlocks && !morningStrictActive && quotaTrackingPackage == null) continue
+                    if (!sessionBlocking && !hasAppBlocks && !morningStrictActive && quotaTrackingPackage == null && shortFormTrackingPackage == null) continue
 
                     val root = try { rootInActiveWindow } catch (e: Exception) { null } ?: continue
                     val fgPackage = root.packageName?.toString()
@@ -1794,6 +2020,9 @@ class FocusAccessibilityService : AccessibilityService() {
 
                     if (quotaTrackingPackage != null && quotaTrackingPackage != fgPackage && !isTransientSystemPackage(fgPackage)) {
                         stopQuotaTrackingAndPersist()
+                    }
+                    if (shortFormTrackingPackage != null && shortFormTrackingPackage != fgPackage && !isTransientSystemPackage(fgPackage)) {
+                        stopShortFormTrackingAndPersist()
                     }
 
                     if (now - lastBlockTriggerAtMs < 2_500L) continue
@@ -2159,6 +2388,7 @@ class FocusAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopShortFormTrackingAndPersist()
         removeOverlay()
         if (instance == this) {
             instance = null
@@ -2181,10 +2411,12 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private fun checkNodeForIdKeyword(node: AccessibilityNodeInfo?, keyword: String): Boolean {
         if (node == null) return false
-        val id = node.viewIdResourceName?.lowercase() ?: ""
-        if (id.contains(keyword)) {
-            if (!id.contains("tab") && !id.contains("button") && !id.contains("icon") && !id.contains("tray")) {
-                return true
+        if (node.isVisibleToUser) {
+            val id = node.viewIdResourceName?.lowercase() ?: ""
+            if (id.contains(keyword)) {
+                if (!id.contains("tab") && !id.contains("button") && !id.contains("icon") && !id.contains("tray")) {
+                    return true
+                }
             }
         }
         for (i in 0 until node.childCount) {
@@ -2244,7 +2476,7 @@ class FocusAccessibilityService : AccessibilityService() {
         if (node == null) return false
         if (node.isVisibleToUser) {
             val id = node.viewIdResourceName?.lowercase() ?: ""
-            if (id.contains("shorts_player") || id.contains("shorts_video") || id.contains("shorts_reel") || id.contains("reel_player")) {
+            if (id.contains("shorts_player") || id.contains("shorts_video") || id.contains("shorts_reel") || id.contains("reel_player") || id.contains("reel_recycler")) {
                 return true
             }
         }
@@ -2259,11 +2491,13 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private fun checkNodeForReelsSpecifics(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
-        val id = node.viewIdResourceName?.lowercase() ?: ""
-        if ((id.contains("clips_video_container") || id.contains("clips_viewer") || id.contains("reel_viewer") || id.contains("reels_viewer")) &&
-            !id.contains("tab") && !id.contains("button") && !id.contains("icon") && !id.contains("tray")
-        ) {
-            return true
+        if (node.isVisibleToUser) {
+            val id = node.viewIdResourceName?.lowercase() ?: ""
+            if ((id.contains("clips_video_container") || id.contains("clips_viewer") || id.contains("reel_viewer") || id.contains("reels_viewer") || id.contains("clips_pager")) &&
+                !id.contains("tab") && !id.contains("button") && !id.contains("icon") && !id.contains("tray")
+            ) {
+                return true
+            }
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
@@ -2276,9 +2510,11 @@ class FocusAccessibilityService : AccessibilityService() {
 
     private fun checkNodeForSpotlightSpecifics(node: AccessibilityNodeInfo?): Boolean {
         if (node == null) return false
-        val id = node.viewIdResourceName?.lowercase() ?: ""
-        if (id.contains("spotlight") && !id.contains("tab") && !id.contains("button") && !id.contains("icon")) {
-            return true
+        if (node.isVisibleToUser) {
+            val id = node.viewIdResourceName?.lowercase() ?: ""
+            if (id.contains("spotlight") && !id.contains("tab") && !id.contains("button") && !id.contains("icon")) {
+                return true
+            }
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue

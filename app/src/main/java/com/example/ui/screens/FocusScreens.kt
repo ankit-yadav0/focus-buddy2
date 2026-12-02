@@ -2556,7 +2556,10 @@ fun LongTermBlockSection(
     onRemoveBlockClick: (Int) -> Unit,
     onRemoveWebsiteBlockClick: (Int) -> Unit,
     onBlockClick: (Int, String) -> Unit,
-    onBatteryGuidanceClick: () -> Unit
+    onBatteryGuidanceClick: () -> Unit,
+    isStrictModeActive: Boolean = false,
+    onEditBlockClick: (LongTermBlock) -> Unit = {},
+    onEditWebsiteBlockClick: (com.example.data.WebsiteBlock) -> Unit = {}
 ) {
     val now = TrustedClock.now()
 
@@ -2587,6 +2590,42 @@ fun LongTermBlockSection(
                     Icon(imageVector = Icons.Default.Add, contentDescription = "Add block icon")
                     Text("Add Block", fontWeight = FontWeight.Bold)
                 }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = if (isStrictModeActive) {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.2f)
+                } else {
+                    Color(0x1400E5FF)
+                }
+            )
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (isStrictModeActive) Icons.Default.Lock else Icons.Default.Edit,
+                    contentDescription = null,
+                    tint = if (isStrictModeActive) MaterialTheme.colorScheme.error else Color(0xFF00E5FF),
+                    modifier = Modifier.size(16.dp)
+                )
+                Text(
+                    text = if (isStrictModeActive) {
+                        "Strict Mode is ON: You can add new App or Website blocks, but cannot edit or remove existing blocks."
+                    } else {
+                        "Strict Mode is OFF: You can freely edit (✏️) or delete (🗑️) any block if you made a mistake."
+                    },
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isStrictModeActive) MaterialTheme.colorScheme.error else Color(0xFF00E5FF)
+                )
             }
         }
 
@@ -2633,7 +2672,8 @@ fun LongTermBlockSection(
                         modifier = Modifier.padding(horizontal = 4.dp)
                     )
                     appBlocks.forEach { block ->
-                        val isLocked = now < block.endDate
+                        val isActiveWindow = now < block.endDate
+                        val isRemovalOrEditLocked = isStrictModeActive
                         val diff = block.endDate - now
                         val remainingDays = if (diff <= 0) 0 else ((diff + 24 * 60 * 60 * 1000L - 1) / (24 * 60 * 60 * 1000L))
                         val dateFormatter = remember { SimpleDateFormat("dd MMMM yyyy", Locale.getDefault()) }
@@ -2658,7 +2698,8 @@ fun LongTermBlockSection(
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.weight(1f)
                                     ) {
                                         RealAppIconBadge(
                                             packageName = block.target,
@@ -2673,43 +2714,81 @@ fun LongTermBlockSection(
                                                 fontSize = 15.sp,
                                                 color = Color.White
                                             )
-                                            // Status tag
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
                                                 Icon(
-                                                    imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.CheckCircle,
+                                                    imageVector = when {
+                                                        isStrictModeActive -> Icons.Default.Lock
+                                                        isActiveWindow -> Icons.Default.CheckCircle
+                                                        else -> Icons.Default.CheckCircle
+                                                    },
                                                     contentDescription = null,
-                                                    tint = if (isLocked) MaterialTheme.colorScheme.error else Color(0xFF4CAF50),
+                                                    tint = when {
+                                                        isStrictModeActive -> MaterialTheme.colorScheme.error
+                                                        isActiveWindow -> Color(0xFF00E5FF)
+                                                        else -> Color(0xFF4CAF50)
+                                                    },
                                                     modifier = Modifier.size(10.dp)
                                                 )
                                                 Text(
-                                                    text = if (isLocked) "LOCKED" else "EXPIRED",
+                                                    text = when {
+                                                        isStrictModeActive -> "STRICT LOCKED"
+                                                        isActiveWindow -> "ACTIVE (EDITABLE)"
+                                                        else -> "EXPIRED"
+                                                    },
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (isLocked) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)
+                                                    color = when {
+                                                        isStrictModeActive -> MaterialTheme.colorScheme.error
+                                                        isActiveWindow -> Color(0xFF00E5FF)
+                                                        else -> Color(0xFF4CAF50)
+                                                    }
                                                 )
                                             }
                                         }
                                     }
 
-                                    IconButton(
-                                        onClick = { if (!isLocked) onRemoveBlockClick(block.id) },
-                                        enabled = !isLocked,
-                                        modifier = Modifier
-                                            .size(32.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                if (isLocked) Color(0x05FFFFFF) else MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
-                                            )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Delete,
-                                            contentDescription = "Delete long term block",
-                                            tint = if (isLocked) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                                        IconButton(
+                                            onClick = { if (!isRemovalOrEditLocked) onEditBlockClick(block) },
+                                            enabled = !isRemovalOrEditLocked,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isRemovalOrEditLocked) Color(0x05FFFFFF) else Color(0x2200E5FF)
+                                                )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = "Edit long term block",
+                                                tint = if (isRemovalOrEditLocked) Color.White.copy(alpha = 0.2f) else Color(0xFF00E5FF),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+
+                                        IconButton(
+                                            onClick = { if (!isRemovalOrEditLocked) onRemoveBlockClick(block.id) },
+                                            enabled = !isRemovalOrEditLocked,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isRemovalOrEditLocked) Color(0x05FFFFFF) else MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                                                )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "Delete long term block",
+                                                tint = if (isRemovalOrEditLocked) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
                                     }
                                 }
 
@@ -2719,322 +2798,358 @@ fun LongTermBlockSection(
                                         fontSize = 13.sp,
                                         color = Color.White.copy(alpha = 0.8f),
                                         fontWeight = FontWeight.Medium
-                                      )
-                                  }
+                                    )
+                                }
 
-                                  block.dailyLimitSeconds?.let { limitSeconds ->
-                                      val todayEpochDay = TimeUtils.localEpochDay()
-                                      val usedSeconds = if (block.lastUsageResetEpochDay != todayEpochDay) 0L else block.usedSecondsToday
-                                      val fraction = (usedSeconds.toFloat() / limitSeconds.toFloat()).coerceIn(0f, 1f)
-                                      fun fmt(s: Long): String {
-                                          val h = s / 3600
-                                          val m = (s % 3600) / 60
-                                          val sec = s % 60
-                                          return when {
-                                              h > 0 -> "${h}h ${m}m"
-                                              m > 0 -> "${m}m ${sec}s"
-                                              else -> "${sec}s"
-                                          }
-                                      }
-                                      Column(
-                                          modifier = Modifier.fillMaxWidth(),
-                                          verticalArrangement = Arrangement.spacedBy(4.dp)
-                                      ) {
-                                          Row(
-                                              modifier = Modifier.fillMaxWidth(),
-                                              horizontalArrangement = Arrangement.SpaceBetween
-                                          ) {
-                                              Text(
-                                                  text = "Today: ${fmt(usedSeconds)} / ${fmt(limitSeconds)}",
-                                                  fontSize = 11.sp,
-                                                  fontWeight = FontWeight.Bold,
-                                                  color = if (fraction >= 1f) MaterialTheme.colorScheme.error else Color(0xFFFFA630)
-                                              )
-                                          }
-                                          LinearProgressIndicator(
-                                              progress = { fraction },
-                                              modifier = Modifier
-                                                  .fillMaxWidth()
-                                                  .height(4.dp)
-                                                  .clip(RoundedCornerShape(2.dp)),
-                                              color = if (fraction >= 1f) MaterialTheme.colorScheme.error else Color(0xFFFFA630),
-                                              trackColor = Color(0x10FFFFFF)
-                                          )
-                                      }
-                                  }
+                                block.dailyLimitSeconds?.let { limitSeconds ->
+                                    val todayEpochDay = TimeUtils.localEpochDay()
+                                    val usedSeconds = if (block.lastUsageResetEpochDay != todayEpochDay) 0L else block.usedSecondsToday
+                                    val fraction = (usedSeconds.toFloat() / limitSeconds.toFloat()).coerceIn(0f, 1f)
+                                    fun fmt(s: Long): String {
+                                        val h = s / 3600
+                                        val m = (s % 3600) / 60
+                                        val sec = s % 60
+                                        return when {
+                                            h > 0 -> "${h}h ${m}m"
+                                            m > 0 -> "${m}m ${sec}s"
+                                            else -> "${sec}s"
+                                        }
+                                    }
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "Today: ${fmt(usedSeconds)} / ${fmt(limitSeconds)}",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (fraction >= 1f) MaterialTheme.colorScheme.error else Color(0xFFFFA630)
+                                            )
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { fraction },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(2.dp)),
+                                            color = if (fraction >= 1f) MaterialTheme.colorScheme.error else Color(0xFFFFA630),
+                                            trackColor = Color(0x10FFFFFF)
+                                        )
+                                    }
+                                }
 
-                                  HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
-                                  Row(
-                                      modifier = Modifier.fillMaxWidth(),
-                                      horizontalArrangement = Arrangement.SpaceBetween,
-                                      verticalAlignment = Alignment.CenterVertically
-                                  ) {
-                                      Column(
-                                          modifier = Modifier.weight(1f),
-                                          horizontalAlignment = Alignment.Start
-                                      ) {
-                                          Text(
-                                              text = "START DATE",
-                                              fontSize = 10.sp,
-                                              color = Color.White.copy(alpha = 0.4f),
-                                              fontWeight = FontWeight.Bold,
-                                              maxLines = 1
-                                          )
-                                          Text(
-                                              text = startDateStr,
-                                              fontSize = 12.sp,
-                                              color = Color.White,
-                                              fontWeight = FontWeight.SemiBold,
-                                              maxLines = 1
-                                          )
-                                      }
-                                      Column(
-                                          modifier = Modifier.weight(1f),
-                                          horizontalAlignment = Alignment.CenterHorizontally
-                                      ) {
-                                          Text(
-                                              text = "END DATE",
-                                              fontSize = 10.sp,
-                                              color = Color.White.copy(alpha = 0.4f),
-                                              fontWeight = FontWeight.Bold,
-                                              maxLines = 1
-                                          )
-                                          Text(
-                                              text = endDateStr,
-                                              fontSize = 12.sp,
-                                              color = Color.White,
-                                              fontWeight = FontWeight.SemiBold,
-                                              maxLines = 1
-                                          )
-                                      }
-                                      Column(
-                                          modifier = Modifier.weight(1f),
-                                          horizontalAlignment = Alignment.End
-                                      ) {
-                                          Text(
-                                              text = "REMAINING",
-                                              fontSize = 10.sp,
-                                              color = Color.White.copy(alpha = 0.4f),
-                                              fontWeight = FontWeight.Bold,
-                                              maxLines = 1
-                                          )
-                                          Text(
-                                              text = if (isLocked) "$remainingDays Days" else "Expired",
-                                              fontSize = 12.sp,
-                                              color = if (isLocked) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f),
-                                              fontWeight = FontWeight.Black,
-                                              maxLines = 1
-                                          )
-                                      }
-                                  }
-                              }
-                          }
-                      }
-                  }
-              }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.Start
+                                    ) {
+                                        Text(
+                                            text = "START DATE",
+                                            fontSize = 10.sp,
+                                            color = Color.White.copy(alpha = 0.4f),
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = startDateStr,
+                                            fontSize = 12.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = "END DATE",
+                                            fontSize = 10.sp,
+                                            color = Color.White.copy(alpha = 0.4f),
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = endDateStr,
+                                            fontSize = 12.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.End
+                                    ) {
+                                        Text(
+                                            text = "REMAINING",
+                                            fontSize = 10.sp,
+                                            color = Color.White.copy(alpha = 0.4f),
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = if (isActiveWindow) "$remainingDays Days" else "Expired",
+                                            fontSize = 12.sp,
+                                            color = if (isActiveWindow) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f),
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
-              // Website Blocks subsection
-              if (websiteBlocks.isNotEmpty()) {
-                  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                      Text(
-                          text = "Websites",
-                          fontSize = 14.sp,
-                          fontWeight = FontWeight.Bold,
-                          color = Color.White.copy(alpha = 0.5f),
-                          modifier = Modifier.padding(horizontal = 4.dp)
-                      )
-                      websiteBlocks.forEach { block ->
-                          val isLocked = now < block.endDate
-                          val diff = block.endDate - now
-                          val remainingDays = if (diff <= 0) 0 else ((diff + 24 * 60 * 60 * 1000L - 1) / (24 * 60 * 60 * 1000L))
-                          val dateFormatter = remember { SimpleDateFormat("dd MMMM yyyy", Locale.getDefault()) }
-                          val startDateStr = remember(block.startDate) { dateFormatter.format(Date(block.startDate)) }
-                          val endDateStr = remember(block.endDate) { dateFormatter.format(Date(block.endDate)) }
+            // Website Blocks subsection
+            if (websiteBlocks.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Websites",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
+                    websiteBlocks.forEach { block ->
+                        val isActiveWindow = now < block.endDate
+                        val isRemovalOrEditLocked = isStrictModeActive
+                        val diff = block.endDate - now
+                        val remainingDays = if (diff <= 0) 0 else ((diff + 24 * 60 * 60 * 1000L - 1) / (24 * 60 * 60 * 1000L))
+                        val dateFormatter = remember { SimpleDateFormat("dd MMMM yyyy", Locale.getDefault()) }
+                        val startDateStr = remember(block.startDate) { dateFormatter.format(Date(block.startDate)) }
+                        val endDateStr = remember(block.endDate) { dateFormatter.format(Date(block.endDate)) }
 
-                          Card(
-                              modifier = Modifier
-                                  .fillMaxWidth()
-                                  .clickable { onBlockClick(block.id, "WEBSITE") },
-                              shape = RoundedCornerShape(16.dp),
-                              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                          ) {
-                              Column(
-                                  modifier = Modifier.padding(16.dp),
-                                  verticalArrangement = Arrangement.spacedBy(12.dp)
-                              ) {
-                                  Row(
-                                      modifier = Modifier.fillMaxWidth(),
-                                      horizontalArrangement = Arrangement.SpaceBetween,
-                                      verticalAlignment = Alignment.CenterVertically
-                                  ) {
-                                      Row(
-                                          verticalAlignment = Alignment.CenterVertically,
-                                          horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                      ) {
-                                          Box(
-                                              modifier = Modifier
-                                                  .size(36.dp)
-                                                  .clip(RoundedCornerShape(8.dp))
-                                                  .background(Color(0x1FFFA630)),
-                                              contentAlignment = Alignment.Center
-                                          ) {
-                                              Icon(
-                                                  imageVector = Icons.Default.Language,
-                                                  contentDescription = "Website block icon",
-                                                  tint = Color(0xFFFFA630),
-                                                  modifier = Modifier.size(18.dp)
-                                              )
-                                          }
-                                          Column {
-                                              Text(
-                                                  text = block.domain,
-                                                  fontWeight = FontWeight.Bold,
-                                                  fontSize = 15.sp,
-                                                  color = Color.White
-                                              )
-                                              // Status tag
-                                              Row(
-                                                  verticalAlignment = Alignment.CenterVertically,
-                                                  horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                              ) {
-                                                  Icon(
-                                                      imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.CheckCircle,
-                                                      contentDescription = null,
-                                                      tint = if (isLocked) MaterialTheme.colorScheme.error else Color(0xFF4CAF50),
-                                                      modifier = Modifier.size(10.dp)
-                                                  )
-                                                  Text(
-                                                      text = if (isLocked) "LOCKED" else "EXPIRED",
-                                                      fontSize = 11.sp,
-                                                      fontWeight = FontWeight.Bold,
-                                                      color = if (isLocked) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)
-                                                  )
-                                              }
-                                          }
-                                      }
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onBlockClick(block.id, "WEBSITE") },
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(36.dp)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color(0x1FFFA630)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Language,
+                                                contentDescription = "Website block icon",
+                                                tint = Color(0xFFFFA630),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Column {
+                                            Text(
+                                                text = block.domain,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 15.sp,
+                                                color = Color.White
+                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isStrictModeActive) Icons.Default.Lock else Icons.Default.CheckCircle,
+                                                    contentDescription = null,
+                                                    tint = when {
+                                                        isStrictModeActive -> MaterialTheme.colorScheme.error
+                                                        isActiveWindow -> Color(0xFF00E5FF)
+                                                        else -> Color(0xFF4CAF50)
+                                                    },
+                                                    modifier = Modifier.size(10.dp)
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        isStrictModeActive -> "STRICT LOCKED"
+                                                        isActiveWindow -> "ACTIVE (EDITABLE)"
+                                                        else -> "EXPIRED"
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = when {
+                                                        isStrictModeActive -> MaterialTheme.colorScheme.error
+                                                        isActiveWindow -> Color(0xFF00E5FF)
+                                                        else -> Color(0xFF4CAF50)
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
 
-                                      IconButton(
-                                          onClick = { if (!isLocked) onRemoveWebsiteBlockClick(block.id) },
-                                          enabled = !isLocked,
-                                          modifier = Modifier
-                                              .size(32.dp)
-                                              .clip(CircleShape)
-                                              .background(
-                                                  if (isLocked) Color(0x05FFFFFF) else MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
-                                              )
-                                      ) {
-                                          Icon(
-                                              imageVector = Icons.Default.Delete,
-                                              contentDescription = "Delete website block",
-                                              tint = if (isLocked) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.error,
-                                              modifier = Modifier.size(16.dp)
-                                          )
-                                      }
-                                  }
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
+                                            onClick = { if (!isRemovalOrEditLocked) onEditWebsiteBlockClick(block) },
+                                            enabled = !isRemovalOrEditLocked,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isRemovalOrEditLocked) Color(0x05FFFFFF) else Color(0x2200E5FF)
+                                                )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = "Edit website block",
+                                                tint = if (isRemovalOrEditLocked) Color.White.copy(alpha = 0.2f) else Color(0xFF00E5FF),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
 
-                                  if (block.reason.isNotEmpty()) {
-                                      Text(
-                                          text = "Reason: ${block.reason}",
-                                          fontSize = 13.sp,
-                                          color = Color.White.copy(alpha = 0.8f),
-                                          fontWeight = FontWeight.Medium
-                                      )
-                                  }
+                                        IconButton(
+                                            onClick = { if (!isRemovalOrEditLocked) onRemoveWebsiteBlockClick(block.id) },
+                                            enabled = !isRemovalOrEditLocked,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (isRemovalOrEditLocked) Color(0x05FFFFFF) else MaterialTheme.colorScheme.error.copy(alpha = 0.15f)
+                                                )
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "Delete website block",
+                                                tint = if (isRemovalOrEditLocked) Color.White.copy(alpha = 0.2f) else MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
 
-                                  HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
+                                if (block.reason.isNotEmpty()) {
+                                    Text(
+                                        text = "Reason: ${block.reason}",
+                                        fontSize = 13.sp,
+                                        color = Color.White.copy(alpha = 0.8f),
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
 
-                                  Row(
-                                      modifier = Modifier.fillMaxWidth(),
-                                      horizontalArrangement = Arrangement.SpaceBetween,
-                                      verticalAlignment = Alignment.CenterVertically
-                                  ) {
-                                      Column(
-                                          modifier = Modifier.weight(1f),
-                                          horizontalAlignment = Alignment.Start
-                                      ) {
-                                          Text(
-                                              text = "START DATE",
-                                              fontSize = 10.sp,
-                                              color = Color.White.copy(alpha = 0.4f),
-                                              fontWeight = FontWeight.Bold,
-                                              maxLines = 1
-                                          )
-                                          Text(
-                                              text = startDateStr,
-                                              fontSize = 12.sp,
-                                              color = Color.White,
-                                              fontWeight = FontWeight.SemiBold,
-                                              maxLines = 1
-                                          )
-                                      }
-                                      Column(
-                                          modifier = Modifier.weight(1f),
-                                          horizontalAlignment = Alignment.CenterHorizontally
-                                      ) {
-                                          Text(
-                                              text = "END DATE",
-                                              fontSize = 10.sp,
-                                              color = Color.White.copy(alpha = 0.4f),
-                                              fontWeight = FontWeight.Bold,
-                                              maxLines = 1
-                                          )
-                                          Text(
-                                              text = endDateStr,
-                                              fontSize = 12.sp,
-                                              color = Color.White,
-                                              fontWeight = FontWeight.SemiBold,
-                                              maxLines = 1
-                                          )
-                                      }
-                                      Column(
-                                          modifier = Modifier.weight(1f),
-                                          horizontalAlignment = Alignment.End
-                                      ) {
-                                          Text(
-                                              text = "REMAINING",
-                                              fontSize = 10.sp,
-                                              color = Color.White.copy(alpha = 0.4f),
-                                              fontWeight = FontWeight.Bold,
-                                              maxLines = 1
-                                          )
-                                          Text(
-                                              text = if (isLocked) "$remainingDays Days" else "Expired",
-                                              fontSize = 12.sp,
-                                              color = if (isLocked) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f),
-                                              fontWeight = FontWeight.Black,
-                                              maxLines = 1
-                                          )
-                                      }
-                                  }
-                              }
-                          }
-                      }
-                  }
-              }
-          }
-      }
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
 
-      Spacer(modifier = Modifier.height(4.dp))
-      Box(
-          modifier = Modifier.fillMaxWidth(),
-          contentAlignment = Alignment.Center
-      ) {
-          TextButton(
-              onClick = onBatteryGuidanceClick,
-              colors = ButtonDefaults.textButtonColors(
-                  contentColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
-              ),
-              modifier = Modifier.testTag("battery_guidance_button")
-          ) {
-              Text(
-                  text = "Battery settings guidance",
-                  fontSize = 12.sp,
-                  fontWeight = FontWeight.SemiBold
-              )
-          }
-      }
-  }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.Start
+                                    ) {
+                                        Text(
+                                            text = "START DATE",
+                                            fontSize = 10.sp,
+                                            color = Color.White.copy(alpha = 0.4f),
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = startDateStr,
+                                            fontSize = 12.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = "END DATE",
+                                            fontSize = 10.sp,
+                                            color = Color.White.copy(alpha = 0.4f),
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = endDateStr,
+                                            fontSize = 12.sp,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        horizontalAlignment = Alignment.End
+                                    ) {
+                                        Text(
+                                            text = "REMAINING",
+                                            fontSize = 10.sp,
+                                            color = Color.White.copy(alpha = 0.4f),
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = if (isActiveWindow) "$remainingDays Days" else "Expired",
+                                            fontSize = 12.sp,
+                                            color = if (isActiveWindow) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.4f),
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            TextButton(
+                onClick = onBatteryGuidanceClick,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f)
+                ),
+                modifier = Modifier.testTag("battery_guidance_button")
+            ) {
+                Text(
+                    text = "Battery settings guidance",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
 
 @Composable
 fun AnalyticsCard(
@@ -4102,23 +4217,50 @@ fun QuotaNumberField(
 fun AddLongTermBlockDialog(
     installedApps: List<AppInfo>,
     onDismiss: () -> Unit,
-    onConfirm: (type: String, target: String, label: String, reason: String, startDate: Long, endDate: Long, dailyLimitSeconds: Long?) -> Unit
+    onConfirm: (type: String, target: String, label: String, reason: String, startDate: Long, endDate: Long, dailyLimitSeconds: Long?) -> Unit,
+    isEditMode: Boolean = false,
+    initialBlockType: String = "APP",
+    initialTarget: String = "",
+    initialLabel: String = "",
+    initialReason: String = "",
+    initialStartDate: Long? = null,
+    initialEndDate: Long? = null,
+    initialDailyLimitSeconds: Long? = null
 ) {
     val context = LocalContext.current
-    var blockType by remember { mutableStateOf("APP") } // "APP" or "WEBSITE"
-    var selectedApp by remember { mutableStateOf<AppInfo?>(null) }
-    var websiteUrl by remember { mutableStateOf("") }
-    var reason by remember { mutableStateOf("") }
+    var blockType by remember { mutableStateOf(initialBlockType) } // "APP" or "WEBSITE"
+    var selectedApp by remember(installedApps, initialTarget, initialLabel, initialBlockType) {
+        val matched = if (initialBlockType == "APP" && initialTarget.isNotBlank()) {
+            installedApps.firstOrNull { it.packageName == initialTarget }
+                ?: AppInfo(packageName = initialTarget, appName = initialLabel.ifBlank { initialTarget })
+        } else null
+        mutableStateOf(matched)
+    }
+    var websiteUrl by remember {
+        mutableStateOf(if (initialBlockType == "WEBSITE") initialTarget else "")
+    }
+    var reason by remember { mutableStateOf(initialReason) }
 
-    var quotaEnabled by remember { mutableStateOf(false) }
-    var quotaHours by remember { mutableStateOf(0) }
-    var quotaMinutes by remember { mutableStateOf(30) }
-    var quotaSeconds by remember { mutableStateOf(0) }
+    var quotaEnabled by remember { mutableStateOf(initialDailyLimitSeconds != null && initialDailyLimitSeconds > 0L) }
+    var quotaHours by remember {
+        mutableStateOf(((initialDailyLimitSeconds ?: 0L) / 3600L).toInt().coerceIn(0, 23))
+    }
+    var quotaMinutes by remember {
+        val secs = initialDailyLimitSeconds
+        mutableStateOf(if (secs != null && secs > 0L) ((secs % 3600L) / 60L).toInt().coerceIn(0, 59) else 30)
+    }
+    var quotaSeconds by remember {
+        mutableStateOf(((initialDailyLimitSeconds ?: 0L) % 60L).toInt().coerceIn(0, 59))
+    }
 
-    var startDateMillis by remember { mutableStateOf(TrustedClock.now()) }
-    var endDateMillis by remember { mutableStateOf(TrustedClock.now() + 7 * 24 * 60 * 60 * 1000L) } // default 1 week
+    var startDateMillis by remember { mutableStateOf(initialStartDate ?: TrustedClock.now()) }
+    var endDateMillis by remember {
+        mutableStateOf(initialEndDate ?: (TrustedClock.now() + 7 * 24 * 60 * 60 * 1000L))
+    }
 
-    var appSearchQuery by remember { mutableStateOf("") }
+    var appSearchQuery by remember {
+        mutableStateOf(if (initialBlockType == "APP") initialLabel else "")
+    }
     var isAppDropdownExpanded by remember { mutableStateOf(false) }
 
     val filteredApps = remember(installedApps, appSearchQuery) {
@@ -4151,7 +4293,7 @@ fun AddLongTermBlockDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Add Long-Term Block",
+                    text = if (isEditMode) "Edit Long-Term Block" else "Add Long-Term Block",
                     fontWeight = FontWeight.Bold,
                     fontSize = 20.sp,
                     color = Color.White,
@@ -4196,7 +4338,6 @@ fun AddLongTermBlockDialog(
                 }
 
                 if (blockType == "APP") {
-                    // Search & Select App
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -4260,7 +4401,6 @@ fun AddLongTermBlockDialog(
                         }
                     }
                 } else {
-                    // Website URL Input
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -4286,7 +4426,7 @@ fun AddLongTermBlockDialog(
                     OutlinedTextField(
                         value = reason,
                         onValueChange = { reason = it },
-                        placeholder = { Text("e.g. JEE Advanced Preparation", color = Color.White.copy(alpha = 0.4f)) },
+                        placeholder = { Text("e.g. JEE Preparation", color = Color.White.copy(alpha = 0.4f)) },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     )
@@ -4432,7 +4572,6 @@ fun AddLongTermBlockDialog(
                     }
                 }
 
-                // Error State Display
                 if (validationError != null) {
                     Text(
                         text = validationError!!,
@@ -4460,7 +4599,6 @@ fun AddLongTermBlockDialog(
 
                     Button(
                         onClick = {
-                            // Validations
                             if (blockType == "APP" && selectedApp == null) {
                                 validationError = "Please select an installed app."
                                 return@Button
@@ -4481,7 +4619,7 @@ fun AddLongTermBlockDialog(
                             validationError = null
                             val finalTarget = if (blockType == "APP") selectedApp!!.packageName else websiteUrl
                             val finalLabel = if (blockType == "APP") selectedApp!!.appName else websiteUrl
-                            val dailyLimitSeconds = if (quotaEnabled) {
+                            val dailyLimitSeconds = if (blockType == "APP" && quotaEnabled) {
                                 (quotaHours * 3600L + quotaMinutes * 60L + quotaSeconds).coerceAtLeast(1L)
                             } else null
                             onConfirm(blockType, finalTarget, finalLabel, reason, startDateMillis, endDateMillis, dailyLimitSeconds)
@@ -4489,7 +4627,7 @@ fun AddLongTermBlockDialog(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Block Now")
+                        Text(if (isEditMode) "Save Changes" else "Block Now")
                     }
                 }
             }
@@ -5239,7 +5377,7 @@ fun AppSelectionScreen(
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
-                            text = "Strict Mode Active - Block List is Locked",
+                            text = "Strict Mode Active — You can add new apps to block, but cannot unblock already-blocked apps",
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -5323,7 +5461,7 @@ fun AppSelectionScreen(
                     items(filteredList, key = { it.packageName }) { app ->
                         AppListItemRow(
                             app = app,
-                            isReadOnly = isStrictSessionActive,
+                            isReadOnly = isStrictSessionActive && app.isBlocked,
                             onToggle = { viewModel.toggleAppBlocked(app) }
                         )
                     }
@@ -5701,35 +5839,48 @@ fun BlockDetailsScreen(
     onNavigateBack: () -> Unit
 ) {
     val now = TrustedClock.now()
+    val context = LocalContext.current
 
-    // Retrieve the block based on ID and Type
     val appBlocks by viewModel.allLongTermBlocks.collectAsStateWithLifecycle()
     val websiteBlocks by viewModel.allWebsiteBlocks.collectAsStateWithLifecycle()
+    val isStrictActive by viewModel.isStrictModeActive.collectAsStateWithLifecycle()
+    val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
 
-    val blockInfo = remember(blockId, blockType, appBlocks, websiteBlocks) {
-        if (blockType == "APP") {
-            appBlocks.firstOrNull { it.id == blockId }?.let {
-                BlockDetailData(
-                    name = it.targetLabel,
-                    reason = it.reason,
-                    startDate = it.startDate,
-                    endDate = it.endDate,
-                    type = "APP",
-                    id = it.id
-                )
-            }
-        } else {
-            websiteBlocks.firstOrNull { it.id == blockId }?.let {
-                BlockDetailData(
-                    name = it.domain,
-                    reason = it.reason,
-                    startDate = it.startDate,
-                    endDate = it.endDate,
-                    type = "WEBSITE",
-                    id = it.id
-                )
-            }
+    var showEditDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        viewModel.actionBlockedMessage.collect { message ->
+            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
+    }
+
+    val appBlockObj = remember(blockId, blockType, appBlocks) {
+        if (blockType == "APP") appBlocks.firstOrNull { it.id == blockId } else null
+    }
+    val webBlockObj = remember(blockId, blockType, websiteBlocks) {
+        if (blockType == "WEBSITE") websiteBlocks.firstOrNull { it.id == blockId } else null
+    }
+
+    val blockInfo = remember(appBlockObj, webBlockObj) {
+        if (appBlockObj != null) {
+            BlockDetailData(
+                name = appBlockObj.targetLabel,
+                reason = appBlockObj.reason,
+                startDate = appBlockObj.startDate,
+                endDate = appBlockObj.endDate,
+                type = "APP",
+                id = appBlockObj.id
+            )
+        } else if (webBlockObj != null) {
+            BlockDetailData(
+                name = webBlockObj.domain,
+                reason = webBlockObj.reason,
+                startDate = webBlockObj.startDate,
+                endDate = webBlockObj.endDate,
+                type = "WEBSITE",
+                id = webBlockObj.id
+            )
+        } else null
     }
 
     Scaffold(
@@ -5758,7 +5909,7 @@ fun BlockDetailsScreen(
                 Text("Block not found", color = Color.White)
             }
         } else {
-            val isLocked = now < blockInfo.endDate
+            val isActiveWindow = now < blockInfo.endDate
             val diff = blockInfo.endDate - now
             val remainingDays = if (diff <= 0) 0 else ((diff + 24 * 60 * 60 * 1000L - 1) / (24 * 60 * 60 * 1000L))
             val dateFormatter = remember { SimpleDateFormat("dd MMMM yyyy", Locale.getDefault()) }
@@ -5774,7 +5925,6 @@ fun BlockDetailsScreen(
                 verticalArrangement = Arrangement.spacedBy(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Icon & Header
                 Box(
                     modifier = Modifier
                         .size(80.dp)
@@ -5808,12 +5958,11 @@ fun BlockDetailsScreen(
                     letterSpacing = 1.5.sp
                 )
 
-                // Status Badge and Locked Message (if applicable)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isLocked) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f) else Color(0x15FFFFFF)
+                        containerColor = if (isStrictActive) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.15f) else Color(0x1500E5FF)
                     )
                 ) {
                     Column(
@@ -5826,31 +5975,36 @@ fun BlockDetailsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                  imageVector = if (isLocked) Icons.Default.Lock else Icons.Default.CheckCircle,
-                                  contentDescription = "Status Icon",
-                                  tint = if (isLocked) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)
+                                imageVector = if (isStrictActive) Icons.Default.Lock else Icons.Default.Edit,
+                                contentDescription = "Status Icon",
+                                tint = if (isStrictActive) MaterialTheme.colorScheme.error else Color(0xFF00E5FF)
                             )
                             Text(
-                                  text = if (isLocked) "Status: LOCKED" else "Status: EXPIRED",
-                                  fontWeight = FontWeight.Bold,
-                                  fontSize = 16.sp,
-                                  color = if (isLocked) MaterialTheme.colorScheme.error else Color(0xFF4CAF50)
+                                text = when {
+                                    isStrictActive -> "Status: STRICT LOCKED"
+                                    isActiveWindow -> "Status: ACTIVE (EDITABLE)"
+                                    else -> "Status: EXPIRED"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = if (isStrictActive) MaterialTheme.colorScheme.error else Color(0xFF00E5FF)
                             )
                         }
 
-                        if (isLocked) {
-                            Text(
-                                text = "This block is active and cannot be modified until it expires.",
-                                fontSize = 13.sp,
-                                color = Color.White.copy(alpha = 0.7f),
-                                textAlign = TextAlign.Center,
-                                lineHeight = 18.sp
-                            )
-                        }
+                        Text(
+                            text = if (isStrictActive) {
+                                "Strict Mode is ON — This block cannot be edited or removed until Strict Mode ends."
+                            } else {
+                                "Strict Mode is OFF — You can edit or delete this block if you made a mistake."
+                            },
+                            fontSize = 13.sp,
+                            color = Color.White.copy(alpha = 0.75f),
+                            textAlign = TextAlign.Center,
+                            lineHeight = 18.sp
+                        )
                     }
                 }
 
-                // Block Configuration details Card
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -5869,48 +6023,119 @@ fun BlockDetailsScreen(
                         HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
                         DetailRow(label = "END DATE", value = endDateStr)
                         HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-                        DetailRow(label = "REMAINING DAYS", value = if (isLocked) "$remainingDays Days" else "0 Days (Expired)")
+                        DetailRow(label = "REMAINING DAYS", value = if (isActiveWindow) "$remainingDays Days" else "0 Days (Expired)")
                         HorizontalDivider(color = Color.White.copy(alpha = 0.05f))
-                        DetailRow(label = "STATUS", value = if (isLocked) "LOCKED" else "EXPIRED")
+                        DetailRow(label = "STATUS", value = if (isStrictActive) "STRICT LOCKED" else if (isActiveWindow) "ACTIVE" else "EXPIRED")
                     }
                 }
 
                 Spacer(modifier = Modifier.weight(1f))
 
-                // Action Button (Delete only allowed when EXPIRED)
-                Button(
-                    onClick = {
-                        if (!isLocked) {
-                            if (blockInfo.type == "APP") {
-                                viewModel.removeLongTermBlock(blockInfo.id)
-                            } else {
-                                viewModel.removeWebsiteBlock(blockInfo.id)
-                            }
-                            onNavigateBack()
-                        }
-                    },
-                    enabled = !isLocked,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = Color.White,
-                        disabledContainerColor = Color(0xFF1A1A24).copy(alpha = 0.1f),
-                        disabledContentColor = Color.White.copy(alpha = 0.3f)
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(56.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Button(
+                        onClick = { if (!isStrictActive) showEditDialog = true },
+                        enabled = !isStrictActive,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF00E5FF),
+                            contentColor = Color(0xFF08080F),
+                            disabledContainerColor = Color(0xFF1A1A24).copy(alpha = 0.1f),
+                            disabledContentColor = Color.White.copy(alpha = 0.3f)
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(56.dp)
                     ) {
-                        Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete")
-                        Text("Delete Block", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(imageVector = Icons.Default.Edit, contentDescription = "Edit")
+                            Text("Edit Block", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
+                    }
+
+                    Button(
+                        onClick = {
+                            if (!isStrictActive) {
+                                if (blockInfo.type == "APP") {
+                                    viewModel.removeLongTermBlock(blockInfo.id)
+                                } else {
+                                    viewModel.removeWebsiteBlock(blockInfo.id)
+                                }
+                                onNavigateBack()
+                            }
+                        },
+                        enabled = !isStrictActive,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White,
+                            disabledContainerColor = Color(0xFF1A1A24).copy(alpha = 0.1f),
+                            disabledContentColor = Color.White.copy(alpha = 0.3f)
+                        ),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(56.dp)
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete")
+                            Text("Delete", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showEditDialog && blockInfo != null) {
+        AddLongTermBlockDialog(
+            installedApps = installedApps,
+            onDismiss = { showEditDialog = false },
+            onConfirm = { type, target, label, reason, start, end, dailyLimitSeconds ->
+                if (blockInfo.type == "APP") {
+                    viewModel.updateLongTermBlock(
+                        id = blockInfo.id,
+                        type = type,
+                        target = target,
+                        targetLabel = label,
+                        reason = reason,
+                        startDate = start,
+                        endDate = end,
+                        dailyLimitSeconds = dailyLimitSeconds
+                    )
+                } else {
+                    viewModel.updateWebsiteBlock(
+                        id = blockInfo.id,
+                        type = type,
+                        target = target,
+                        targetLabel = label,
+                        reason = reason,
+                        startDate = start,
+                        endDate = end,
+                        dailyLimitSeconds = dailyLimitSeconds
+                    )
+                }
+                showEditDialog = false
+                if (type != blockInfo.type) {
+                    onNavigateBack()
+                }
+            },
+            isEditMode = true,
+            initialBlockType = blockInfo.type,
+            initialTarget = if (blockInfo.type == "APP") (appBlockObj?.target ?: "") else (webBlockObj?.domain ?: ""),
+            initialLabel = blockInfo.name,
+            initialReason = blockInfo.reason,
+            initialStartDate = blockInfo.startDate,
+            initialEndDate = blockInfo.endDate,
+            initialDailyLimitSeconds = appBlockObj?.dailyLimitSeconds
+        )
     }
 }
 
@@ -6101,10 +6326,289 @@ fun CounterRow(
 }
 
 @Composable
+private fun ShortFormScrollTimerPanel(
+    title: String,
+    limitMinutes: Int,
+    usedSecondsToday: Long,
+    isStrictActive: Boolean,
+    onSelectLimitMinutes: (Int) -> Unit,
+    onResetUsageToday: () -> Unit
+) {
+    var showCustomTimeDialog by remember { mutableStateOf(false) }
+
+    fun formatDurationSecs(totalSecs: Long): String {
+        val h = totalSecs / 3600L
+        val m = (totalSecs % 3600L) / 60L
+        val s = totalSecs % 60L
+        return when {
+            h > 0L -> "${h}h ${m}m ${s}s"
+            m > 0L -> "${m}m ${s}s"
+            else -> "${s}s"
+        }
+    }
+
+    fun formatMinLabel(mins: Int): String {
+        if (mins <= 0) return "Always Block (0m)"
+        val h = mins / 60
+        val m = mins % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m / day"
+            h > 0 -> "${h}h / day"
+            else -> "${m}m / day"
+        }
+    }
+
+    val isTimerMode = limitMinutes > 0
+    val limitSeconds = (limitMinutes * 60L).coerceAtLeast(1L)
+    val progress = if (isTimerMode) (usedSecondsToday.toFloat() / limitSeconds.toFloat()).coerceIn(0f, 1f) else 1f
+    val isTimeOver = isTimerMode && usedSecondsToday >= limitSeconds
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0x14FFFFFF))
+            .border(1.dp, Color(0xFF00E5FF).copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Mode switcher: Always Block (0m) vs Daily Scroll Timer (Hours / Minutes)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val instantSelected = limitMinutes == 0
+            OutlinedButton(
+                onClick = { onSelectLimitMinutes(0) },
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = if (instantSelected) Color(0xFF00E5FF).copy(alpha = 0.2f) else Color.Transparent,
+                    contentColor = if (instantSelected) Color(0xFF00E5FF) else Color.White.copy(alpha = 0.7f)
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (instantSelected) Color(0xFF00E5FF) else Color.White.copy(alpha = 0.2f)
+                ),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text("Always Block (0m)", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+
+            val timerSelected = limitMinutes > 0
+            val canSwitchToTimer = !isStrictActive || limitMinutes > 0
+            OutlinedButton(
+                onClick = {
+                    if (limitMinutes == 0) {
+                        onSelectLimitMinutes(30)
+                    } else {
+                        showCustomTimeDialog = true
+                    }
+                },
+                enabled = canSwitchToTimer,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = if (timerSelected) Color(0xFFFFA630).copy(alpha = 0.2f) else Color.Transparent,
+                    contentColor = if (timerSelected) Color(0xFFFFA630) else Color.White.copy(alpha = 0.7f)
+                ),
+                border = BorderStroke(
+                    1.dp,
+                    if (timerSelected) Color(0xFFFFA630) else Color.White.copy(alpha = 0.2f)
+                ),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+            ) {
+                Text("Daily Scroll Timer", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+        }
+
+        // Preset time chips + Custom Hours/Minutes picker button
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Allowed: ${formatMinLabel(limitMinutes)}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (isTimerMode) Color(0xFFFFA630) else Color(0xFF00E5FF)
+                )
+                TextButton(
+                    onClick = { showCustomTimeDialog = true },
+                    enabled = !isStrictActive || limitMinutes > 1,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Set Hours & Minutes",
+                        tint = Color(0xFF00E5FF),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Set Hours / Mins", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF00E5FF))
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(10 to "10m", 15 to "15m", 30 to "30m", 45 to "45m", 60 to "1h", 90 to "1h 30m", 120 to "2h").forEach { (mins, label) ->
+                    val isChosen = limitMinutes == mins
+                    val allowedInStrict = !isStrictActive || (limitMinutes > 0 && mins <= limitMinutes)
+                    FilterChip(
+                        selected = isChosen,
+                        onClick = { if (allowedInStrict) onSelectLimitMinutes(mins) },
+                        enabled = allowedInStrict,
+                        label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    )
+                }
+            }
+        }
+
+        if (isTimerMode) {
+            val remainingSecs = (limitSeconds - usedSecondsToday).coerceAtLeast(0L)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Today Scrolled: ${formatDurationSecs(usedSecondsToday)} / ${formatMinLabel(limitMinutes).removeSuffix(" / day")}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isTimeOver) MaterialTheme.colorScheme.error else Color.White.copy(alpha = 0.85f)
+                    )
+                    Text(
+                        text = if (isTimeOver) "🔒 TIME OVER (BLOCKED)" else "${formatDurationSecs(remainingSecs)} left",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = if (isTimeOver) MaterialTheme.colorScheme.error else Color(0xFF00E5FF)
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(3.dp)),
+                    color = if (isTimeOver) MaterialTheme.colorScheme.error else Color(0xFFFFA630),
+                    trackColor = Color(0x18FFFFFF)
+                )
+                if (!isStrictActive && usedSecondsToday > 0L) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(
+                            onClick = onResetUsageToday,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                        ) {
+                            Text("Reset Today's Used Time", fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.6f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCustomTimeDialog) {
+        var hours by remember(limitMinutes) { mutableStateOf((limitMinutes / 60).coerceIn(0, 12)) }
+        var minutes by remember(limitMinutes) {
+            val m = limitMinutes % 60
+            mutableStateOf(if (limitMinutes == 0) 30 else m)
+        }
+
+        AlertDialog(
+            onDismissRequest = { showCustomTimeDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "$title Daily Scroll Time",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = Color.White
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Choose how many hours and minutes you can scroll $title per day. Once the time is over, $title will automatically be blocked for the rest of the day.",
+                        fontSize = 12.5.sp,
+                        color = Color.White.copy(alpha = 0.7f),
+                        lineHeight = 17.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly
+                    ) {
+                        QuotaNumberField(
+                            label = "Hours",
+                            value = hours,
+                            range = 0..12,
+                            onValueChange = { hours = it }
+                        )
+                        QuotaNumberField(
+                            label = "Minutes",
+                            value = minutes,
+                            range = 0..59,
+                            onValueChange = { minutes = it }
+                        )
+                    }
+                    Text(
+                        text = if (hours * 60 + minutes == 0) {
+                            "0h 00m = Always Block Immediately"
+                        } else {
+                            "Daily Limit: ${hours}h ${minutes}m per day"
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF00E5FF),
+                        modifier = Modifier.fillMaxWidth(),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val totalMins = (hours * 60 + minutes).coerceIn(0, 12 * 60)
+                        onSelectLimitMinutes(totalMins)
+                        showCustomTimeDialog = false
+                    }
+                ) {
+                    Text("Save Timer", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomTimeDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
 fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
     val youtubeEnabled by viewModel.youtubeBlockShorts.collectAsStateWithLifecycle()
-    val youtubeStudyEnabled by viewModel.youtubeStudyMode.collectAsStateWithLifecycle()
+    val youtubeShortsLimitMin by viewModel.youtubeShortsLimitMinutes.collectAsStateWithLifecycle()
+    val youtubeShortsUsedSecs by viewModel.youtubeShortsUsedSecondsToday.collectAsStateWithLifecycle()
+
     val instagramEnabled by viewModel.instagramBlockReels.collectAsStateWithLifecycle()
+    val instagramReelsLimitMin by viewModel.instagramReelsLimitMinutes.collectAsStateWithLifecycle()
+    val instagramReelsUsedSecs by viewModel.instagramReelsUsedSecondsToday.collectAsStateWithLifecycle()
+
+    val youtubeStudyEnabled by viewModel.youtubeStudyMode.collectAsStateWithLifecycle()
     val snapchatEnabled by viewModel.snapchatBlockSpotlight.collectAsStateWithLifecycle()
     val whatsappStatusEnabled by viewModel.whatsappBlockStatus.collectAsStateWithLifecycle()
     val isStrictActive by viewModel.isStrictModeActive.collectAsStateWithLifecycle()
@@ -6132,7 +6636,7 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
                     modifier = Modifier.size(24.dp)
                 )
                 Text(
-                    text = "Strict Mode Content Controls",
+                    text = "Content Shield & Scroll Timers",
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     color = Color.White
@@ -6140,107 +6644,148 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
             }
 
             Text(
-                text = "These content filters will only block Shorts, Reels, and Spotlight when an active Focus Session is in Strict Mode.",
-                color = Color.White.copy(alpha = 0.6f),
+                text = "Block YouTube Shorts & Instagram Reels immediately or set a daily scroll time limit (in minutes or hours) after which they auto-block. In Strict Mode, you can turn protections ON or reduce limits, but cannot turn them OFF.",
+                color = Color.White.copy(alpha = 0.65f),
                 fontSize = 13.sp,
                 lineHeight = 18.sp
             )
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
 
-            // YouTube Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !isStrictActive) { viewModel.setYoutubeBlockShorts(!youtubeEnabled) }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Block YouTube Shorts",
-                            fontWeight = FontWeight.Bold,
-                            color = if (isStrictActive) Color.White.copy(alpha = 0.6f) else Color.White,
-                            fontSize = 15.sp
-                        )
-                        if (isStrictActive) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "Locked icon",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(14.dp)
+            // YouTube Shorts Row + Daily Scroll Timer
+            val ytLocked = isStrictActive && youtubeEnabled
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !ytLocked) { viewModel.setYoutubeBlockShorts(!youtubeEnabled) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "YouTube Shorts Control & Timer",
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                fontSize = 15.sp
                             )
+                            if (ytLocked) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Locked icon",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
+                        Text(
+                            text = if (!youtubeEnabled) {
+                                "Turn on to block Shorts or set a daily scroll timer (minutes/hours)"
+                            } else if (youtubeShortsLimitMin > 0) {
+                                "Auto-blocks YouTube Shorts after ${youtubeShortsLimitMin / 60}h ${youtubeShortsLimitMin % 60}m of scrolling today"
+                            } else {
+                                "Blocks YouTube Shorts immediately; allows normal videos & search"
+                            },
+                            color = if (ytLocked) Color(0xFF00E5FF).copy(alpha = 0.85f) else Color.White.copy(alpha = 0.55f),
+                            fontSize = 12.sp
+                        )
                     }
-                    Text(
-                        text = if (isStrictActive) "This setting is locked while Strict Mode is active." else "Allow normal videos, subscriptions, and search",
-                        color = if (isStrictActive) MaterialTheme.colorScheme.error.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.5f),
-                        fontSize = 12.sp
+                    Checkbox(
+                        checked = youtubeEnabled,
+                        enabled = !ytLocked,
+                        onCheckedChange = { viewModel.setYoutubeBlockShorts(it) },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = MaterialTheme.colorScheme.primary,
+                            uncheckedColor = Color.White.copy(alpha = 0.4f)
+                        )
                     )
                 }
-                Checkbox(
-                    checked = youtubeEnabled,
-                    enabled = !isStrictActive,
-                    onCheckedChange = { viewModel.setYoutubeBlockShorts(it) },
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = MaterialTheme.colorScheme.primary,
-                        uncheckedColor = Color.White.copy(alpha = 0.4f)
+
+                if (youtubeEnabled) {
+                    ShortFormScrollTimerPanel(
+                        title = "YouTube Shorts",
+                        limitMinutes = youtubeShortsLimitMin,
+                        usedSecondsToday = youtubeShortsUsedSecs,
+                        isStrictActive = isStrictActive,
+                        onSelectLimitMinutes = { mins -> viewModel.setYoutubeShortsLimitMinutes(mins) },
+                        onResetUsageToday = { viewModel.resetYoutubeShortsUsageToday() }
                     )
-                )
+                }
             }
 
-            // Instagram Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(enabled = !isStrictActive) { viewModel.setInstagramBlockReels(!instagramEnabled) }
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Block Instagram Reels",
-                            fontWeight = FontWeight.Bold,
-                            color = if (isStrictActive) Color.White.copy(alpha = 0.6f) else Color.White,
-                            fontSize = 15.sp
-                        )
-                        if (isStrictActive) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "Locked icon",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(14.dp)
+            // Instagram Reels Row + Daily Scroll Timer
+            val igLocked = isStrictActive && instagramEnabled
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !igLocked) { viewModel.setInstagramBlockReels(!instagramEnabled) }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Instagram Reels Control & Timer",
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                fontSize = 15.sp
                             )
+                            if (igLocked) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Locked icon",
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
+                        Text(
+                            text = if (!instagramEnabled) {
+                                "Turn on to block Reels or set a daily scroll timer (minutes/hours)"
+                            } else if (instagramReelsLimitMin > 0) {
+                                "Auto-blocks Instagram Reels after ${instagramReelsLimitMin / 60}h ${instagramReelsLimitMin % 60}m of scrolling today"
+                            } else {
+                                "Blocks Instagram Reels immediately; allows DMs, stories & feed"
+                            },
+                            color = if (igLocked) Color(0xFF00E5FF).copy(alpha = 0.85f) else Color.White.copy(alpha = 0.55f),
+                            fontSize = 12.sp
+                        )
                     }
-                    Text(
-                        text = if (isStrictActive) "This setting is locked while Strict Mode is active." else "Allow feed, messages, and stories",
-                        color = if (isStrictActive) MaterialTheme.colorScheme.error.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.5f),
-                        fontSize = 12.sp
+                    Checkbox(
+                        checked = instagramEnabled,
+                        enabled = !igLocked,
+                        onCheckedChange = { viewModel.setInstagramBlockReels(it) },
+                        colors = CheckboxDefaults.colors(
+                            checkedColor = MaterialTheme.colorScheme.primary,
+                            uncheckedColor = Color.White.copy(alpha = 0.4f)
+                        )
                     )
                 }
-                Checkbox(
-                    checked = instagramEnabled,
-                    enabled = !isStrictActive,
-                    onCheckedChange = { viewModel.setInstagramBlockReels(it) },
-                    colors = CheckboxDefaults.colors(
-                        checkedColor = MaterialTheme.colorScheme.primary,
-                        uncheckedColor = Color.White.copy(alpha = 0.4f)
+
+                if (instagramEnabled) {
+                    ShortFormScrollTimerPanel(
+                        title = "Instagram Reels",
+                        limitMinutes = instagramReelsLimitMin,
+                        usedSecondsToday = instagramReelsUsedSecs,
+                        isStrictActive = isStrictActive,
+                        onSelectLimitMinutes = { mins -> viewModel.setInstagramReelsLimitMinutes(mins) },
+                        onResetUsageToday = { viewModel.resetInstagramReelsUsageToday() }
                     )
-                )
+                }
             }
 
             // Snapchat Row
+            val snapLocked = isStrictActive && snapchatEnabled
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !isStrictActive) { viewModel.setSnapchatBlockSpotlight(!snapchatEnabled) }
+                    .clickable(enabled = !snapLocked) { viewModel.setSnapchatBlockSpotlight(!snapchatEnabled) }
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -6250,10 +6795,10 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
                         Text(
                             text = "Block Snapchat Spotlight",
                             fontWeight = FontWeight.Bold,
-                            color = if (isStrictActive) Color.White.copy(alpha = 0.6f) else Color.White,
+                            color = if (snapLocked) Color.White.copy(alpha = 0.6f) else Color.White,
                             fontSize = 15.sp
                         )
-                        if (isStrictActive) {
+                        if (snapLocked) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Default.Lock,
@@ -6264,14 +6809,14 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
                         }
                     }
                     Text(
-                        text = if (isStrictActive) "This setting is locked while Strict Mode is active." else "Allow chat and friends",
-                        color = if (isStrictActive) MaterialTheme.colorScheme.error.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.5f),
+                        text = if (snapLocked) "Locked ON while Strict Mode is active." else "Allow chat and friends",
+                        color = if (snapLocked) MaterialTheme.colorScheme.error.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.5f),
                         fontSize = 12.sp
                     )
                 }
                 Checkbox(
                     checked = snapchatEnabled,
-                    enabled = !isStrictActive,
+                    enabled = !snapLocked,
                     onCheckedChange = { viewModel.setSnapchatBlockSpotlight(it) },
                     colors = CheckboxDefaults.colors(
                         checkedColor = MaterialTheme.colorScheme.primary,
@@ -6281,10 +6826,11 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
             }
 
             // YouTube Study Mode Row
+            val ytStudyLocked = isStrictActive && youtubeStudyEnabled
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !isStrictActive) { viewModel.setYoutubeStudyMode(!youtubeStudyEnabled) }
+                    .clickable(enabled = !ytStudyLocked) { viewModel.setYoutubeStudyMode(!youtubeStudyEnabled) }
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -6296,10 +6842,10 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
                             maxLines = 1,
                             softWrap = false,
                             fontWeight = FontWeight.Bold,
-                            color = if (isStrictActive) Color.White.copy(alpha = 0.6f) else Color.White,
+                            color = if (ytStudyLocked) Color.White.copy(alpha = 0.6f) else Color.White,
                             fontSize = 15.sp
                         )
-                        if (isStrictActive) {
+                        if (ytStudyLocked) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Default.Lock,
@@ -6310,14 +6856,14 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
                         }
                     }
                     Text(
-                        text = if (isStrictActive) "This setting is locked while Strict Mode is active." else "Blocks Home Feed recommendations, Shorts & Comments; keeps Search & Video Player open",
-                        color = if (isStrictActive) MaterialTheme.colorScheme.error.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.5f),
+                        text = if (ytStudyLocked) "Locked ON while Strict Mode is active." else "Blocks Home Feed recommendations, Shorts & Comments; keeps Search & Video Player open",
+                        color = if (ytStudyLocked) MaterialTheme.colorScheme.error.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.5f),
                         fontSize = 12.sp
                     )
                 }
                 Checkbox(
                     checked = youtubeStudyEnabled,
-                    enabled = !isStrictActive,
+                    enabled = !ytStudyLocked,
                     onCheckedChange = { viewModel.setYoutubeStudyMode(it) },
                     colors = CheckboxDefaults.colors(
                         checkedColor = MaterialTheme.colorScheme.primary,
@@ -6327,10 +6873,11 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
             }
 
             // WhatsApp & Telegram Chat-Only Mode Row
+            val waLocked = isStrictActive && whatsappStatusEnabled
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(enabled = !isStrictActive) { viewModel.setWhatsappBlockStatus(!whatsappStatusEnabled) }
+                    .clickable(enabled = !waLocked) { viewModel.setWhatsappBlockStatus(!whatsappStatusEnabled) }
                     .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -6342,10 +6889,10 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
                             maxLines = 1,
                             softWrap = false,
                             fontWeight = FontWeight.Bold,
-                            color = if (isStrictActive) Color.White.copy(alpha = 0.6f) else Color.White,
+                            color = if (waLocked) Color.White.copy(alpha = 0.6f) else Color.White,
                             fontSize = 15.sp
                         )
-                        if (isStrictActive) {
+                        if (waLocked) {
                             Spacer(modifier = Modifier.width(6.dp))
                             Icon(
                                 imageVector = Icons.Default.Lock,
@@ -6356,14 +6903,14 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
                         }
                     }
                     Text(
-                        text = if (isStrictActive) "This setting is locked while Strict Mode is active." else "Blocks Status, Stories & Channels (Updates tab); allows direct & study group chats",
-                        color = if (isStrictActive) MaterialTheme.colorScheme.error.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.5f),
+                        text = if (waLocked) "Locked ON while Strict Mode is active." else "Blocks Status, Stories & Channels (Updates tab); allows direct & study group chats",
+                        color = if (waLocked) MaterialTheme.colorScheme.error.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.5f),
                         fontSize = 12.sp
                     )
                 }
                 Checkbox(
                     checked = whatsappStatusEnabled,
-                    enabled = !isStrictActive,
+                    enabled = !waLocked,
                     onCheckedChange = { viewModel.setWhatsappBlockStatus(it) },
                     colors = CheckboxDefaults.colors(
                         checkedColor = MaterialTheme.colorScheme.primary,
@@ -8557,6 +9104,8 @@ fun KeywordTopicBlockerCard(viewModel: FocusViewModel) {
     val keywords by viewModel.blockedKeywords.collectAsStateWithLifecycle()
     val isStrictActive by viewModel.isStrictModeActive.collectAsStateWithLifecycle()
     var inputKeyword by remember { mutableStateOf("") }
+    var editingKeyword by remember { mutableStateOf<String?>(null) }
+    var editedKeywordValue by remember { mutableStateOf("") }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -8596,7 +9145,7 @@ fun KeywordTopicBlockerCard(viewModel: FocusViewModel) {
             }
 
             Text(
-                text = "Block distracting topics (e.g., movie, cricket, gaming, web series) while keeping Google & YouTube open for study lectures.",
+                text = "Block distracting topics (e.g., movie, cricket, gaming, web series) while keeping Google & YouTube open for study lectures. When Strict Mode is OFF, tap any keyword to edit or delete it.",
                 fontSize = 13.sp,
                 color = Color.White.copy(alpha = 0.65f),
                 lineHeight = 18.sp
@@ -8657,11 +9206,14 @@ fun KeywordTopicBlockerCard(viewModel: FocusViewModel) {
                         InputChip(
                             selected = true,
                             onClick = {
-                                if (!isStrictActive) viewModel.removeBlockedKeyword(kw)
+                                if (!isStrictActive) {
+                                    editingKeyword = kw
+                                    editedKeywordValue = kw
+                                }
                             },
                             label = {
                                 Text(
-                                    text = if (isStrictActive) "🔒 $kw" else "$kw  ✕",
+                                    text = if (isStrictActive) "🔒 $kw" else "✏️ $kw  ✕",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -8671,5 +9223,51 @@ fun KeywordTopicBlockerCard(viewModel: FocusViewModel) {
                 }
             }
         }
+    }
+
+    editingKeyword?.let { oldKw ->
+        AlertDialog(
+            onDismissRequest = { editingKeyword = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Edit or Delete Keyword", fontWeight = FontWeight.Bold, color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editedKeywordValue,
+                        onValueChange = { editedKeywordValue = it },
+                        label = { Text("Keyword (min 3 chars)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (editedKeywordValue.trim().length >= 3) {
+                            viewModel.editBlockedKeyword(oldKw, editedKeywordValue)
+                            editingKeyword = null
+                        }
+                    }
+                ) {
+                    Text("Save Edit", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            viewModel.removeBlockedKeyword(oldKw)
+                            editingKeyword = null
+                        }
+                    ) {
+                        Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                    }
+                    TextButton(onClick = { editingKeyword = null }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
     }
 }

@@ -95,6 +95,12 @@ class FocusViewModel(
     val whatsappBlockStatus = MutableStateFlow(false)
     val accentTheme = MutableStateFlow("Neon Black")
 
+    // Daily Scroll Time Limit (in minutes; 0 = Always Block immediately, >0 = allowed minutes per day)
+    val youtubeShortsLimitMinutes = MutableStateFlow(0)
+    val youtubeShortsUsedSecondsToday = MutableStateFlow(0L)
+    val instagramReelsLimitMinutes = MutableStateFlow(0)
+    val instagramReelsUsedSecondsToday = MutableStateFlow(0L)
+
     // Offline Focus Sound Generator state
     val focusSoundMode: StateFlow<FocusSoundGenerator.SoundMode> = FocusSoundGenerator.activeMode
 
@@ -130,11 +136,31 @@ class FocusViewModel(
         _showReflectionPrompt.value = false
     }
 
-    val isStrictModeActive: StateFlow<Boolean> = activeSession
-        .map { session ->
-            session?.let { it.isActive && it.isStrict && TrustedClock.now() < it.endTime } ?: false
-        }
+    // --- Morning "First Task" Lock (5:00 AM - 9:00 AM) ---
+    val morningLockEnabled: StateFlow<Boolean> = repository.getSettingFlow("morning_lock_enabled")
+        .map { it?.toBoolean() ?: false }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val isStrictModeActive: StateFlow<Boolean> = combine(activeSession, morningLockEnabled) { session, morningOn ->
+        val now = TrustedClock.now()
+        val sessionStrict = session?.let { it.isActive && it.isStrict && now < it.endTime } ?: false
+        val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
+        val morningStrict = morningOn && (cal.get(java.util.Calendar.HOUR_OF_DAY) in 5..8)
+        sessionStrict || morningStrict
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    private suspend fun isStrictSessionCurrentlyActive(): Boolean {
+        val now = TrustedClock.now()
+        val active = repository.getActiveSessionSync()
+        val sessionStrict = active?.let { it.isActive && it.isStrict && now < it.endTime } ?: false
+        if (sessionStrict) return true
+        val morningOn = repository.getSetting("morning_lock_enabled")?.toBoolean() ?: false
+        if (morningOn) {
+            val hour = java.util.Calendar.getInstance().apply { timeInMillis = now }.get(java.util.Calendar.HOUR_OF_DAY)
+            if (hour in 5..8) return true
+        }
+        return false
+    }
 
     val blockedApps: StateFlow<List<BlockedApp>> = repository.allBlockedApps
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -178,7 +204,7 @@ class FocusViewModel(
 
     fun setMindfulDelayEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            if (!enabled && isRulesEditingLocked()) {
+            if (!enabled && isStrictSessionCurrentlyActive()) {
                 actionBlockedMessage.tryEmit("Can't turn off Mindful Launch Delay while a Strict Mode session is running.")
                 return@launch
             }
@@ -194,7 +220,7 @@ class FocusViewModel(
                 ?.filter { it.isNotEmpty() }
                 ?.toSet()
                 ?: emptySet()
-            if (current.contains(app.packageName) && isRulesEditingLocked()) {
+            if (current.contains(app.packageName) && isStrictSessionCurrentlyActive()) {
                 actionBlockedMessage.tryEmit("Can't remove apps from Mindful Launch Delay while Strict Mode is active.")
                 return@launch
             }
@@ -238,8 +264,8 @@ class FocusViewModel(
 
     fun removeBlockedKeyword(keyword: String) {
         viewModelScope.launch {
-            if (isRulesEditingLocked()) {
-                actionBlockedMessage.tryEmit("Can't remove blocked keywords while a Strict Mode session is active.")
+            if (isStrictSessionCurrentlyActive()) {
+                actionBlockedMessage.tryEmit("Can't remove blocked keywords while Strict Mode is active.")
                 return@launch
             }
             val current = repository.getSetting("blocked_keywords")
@@ -253,17 +279,35 @@ class FocusViewModel(
         }
     }
 
-    // --- Morning "First Task" Lock (5:00 AM - 9:00 AM until 25m Focus completed) ---
-    val morningLockEnabled: StateFlow<Boolean> = repository.getSettingFlow("morning_lock_enabled")
-        .map { it?.toBoolean() ?: false }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    fun editBlockedKeyword(oldKeyword: String, newKeyword: String) {
+        val cleanNew = newKeyword.trim().lowercase().replace(",", "")
+        if (cleanNew.length < 3) {
+            actionBlockedMessage.tryEmit("Keyword must be at least 3 characters long.")
+            return
+        }
+        viewModelScope.launch {
+            if (isStrictSessionCurrentlyActive()) {
+                actionBlockedMessage.tryEmit("Can't edit blocked keywords while Strict Mode is active.")
+                return@launch
+            }
+            val current = repository.getSetting("blocked_keywords")
+                ?.split(",")
+                ?.map { it.trim().lowercase() }
+                ?.filter { it.length >= 3 }
+                ?.toMutableSet()
+                ?: mutableSetOf()
+            current.remove(oldKeyword.trim().lowercase())
+            current.add(cleanNew)
+            repository.saveSetting("blocked_keywords", current.sorted().joinToString(","))
+        }
+    }
 
     fun setMorningLockEnabled(enabled: Boolean) {
         viewModelScope.launch {
             val now = TrustedClock.now()
             val cal = java.util.Calendar.getInstance().apply { timeInMillis = now }
             val inMorningWindow = cal.get(java.util.Calendar.HOUR_OF_DAY) in 5..8
-            if (!enabled && (isRulesEditingLocked() || (morningLockEnabled.value && inMorningWindow))) {
+            if (!enabled && (isStrictSessionCurrentlyActive() || (morningLockEnabled.value && inMorningWindow))) {
                 actionBlockedMessage.tryEmit("Can't disable Morning 5 AM – 9 AM Strict Lock while Strict Mode is active.")
                 return@launch
             }
@@ -387,19 +431,8 @@ class FocusViewModel(
     val allSchedules: StateFlow<List<StrictSchedule>> = repository.allSchedules
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private suspend fun isRulesEditingLocked(): Boolean {
-        val active = repository.getActiveSessionSync()
-        val strictActive = active?.let { it.isActive && it.isStrict && TrustedClock.now() < it.endTime } ?: false
-        if (!strictActive) return false
-        val mode = repository.getSetting("strict_restriction_editing_mode") ?: "ALL"
-        if (mode == "ALL") return true
-        return repository.getSetting("strict_restrict_rules_specific")?.toBoolean() ?: true
-    }
-
     private suspend fun isSchedulesEditingLocked(): Boolean {
-        val active = repository.getActiveSessionSync()
-        val strictActive = active?.let { it.isActive && it.isStrict && TrustedClock.now() < it.endTime } ?: false
-        if (!strictActive) return false
+        if (!isStrictSessionCurrentlyActive()) return false
         val mode = repository.getSetting("strict_restriction_editing_mode") ?: "ALL"
         if (mode == "ALL") return true
         return repository.getSetting("strict_restrict_schedules_specific")?.toBoolean() ?: true
@@ -418,9 +451,7 @@ class FocusViewModel(
     )
 
     suspend fun saveStrictModeWizardConfig(config: StrictModeWizardConfig) {
-        val active = repository.getActiveSessionSync()
-        val strictActive = active?.let { it.isActive && it.isStrict && TrustedClock.now() < it.endTime } ?: false
-        if (strictActive) return
+        if (isStrictSessionCurrentlyActive()) return
         repository.saveSetting("strict_restriction_editing_mode", config.restrictionEditingMode)
         repository.saveSetting("strict_restrict_rules_specific", config.restrictRulesSpecific.toString())
         repository.saveSetting("strict_restrict_schedules_specific", config.restrictSchedulesSpecific.toString())
@@ -462,16 +493,13 @@ class FocusViewModel(
 
     /** True right now if a strict session is active AND the password gate is configured. */
     suspend fun isPasswordGateActive(): Boolean {
-        val active = repository.getActiveSessionSync()
-        val strictActive = active?.let { it.isActive && it.isStrict && TrustedClock.now() < it.endTime } ?: false
-        if (!strictActive) return false
+        if (!isStrictSessionCurrentlyActive()) return false
         val requirePassword = repository.getSetting("strict_require_password")?.toBoolean() ?: false
         return requirePassword && hasStrictModePassword()
     }
 
     fun addSchedule(context: Context, schedule: StrictSchedule) {
         viewModelScope.launch {
-            if (isSchedulesEditingLocked()) return@launch
             val id = repository.addSchedule(schedule)
             val saved = schedule.copy(id = id.toInt())
             if (saved.isEnabled) {
@@ -486,7 +514,10 @@ class FocusViewModel(
 
     fun updateSchedule(context: Context, schedule: StrictSchedule) {
         viewModelScope.launch {
-            if (isSchedulesEditingLocked()) return@launch
+            if (isSchedulesEditingLocked()) {
+                actionBlockedMessage.tryEmit("Strict Mode is ON: Can't edit existing schedules while Strict Mode is active.")
+                return@launch
+            }
             repository.updateSchedule(schedule)
             AlarmScheduler.cancelWindow(context, schedule.id)
             if (schedule.isEnabled) {
@@ -501,7 +532,10 @@ class FocusViewModel(
 
     fun deleteSchedule(context: Context, schedule: StrictSchedule) {
         viewModelScope.launch {
-            if (isSchedulesEditingLocked()) return@launch
+            if (isSchedulesEditingLocked()) {
+                actionBlockedMessage.tryEmit("Strict Mode is ON: Can't remove schedules while Strict Mode is active.")
+                return@launch
+            }
             val currentlyActive = repository.getActiveSessionSync()
             if (currentlyActive != null && currentlyActive.origin == "SCHEDULE:${schedule.id}") {
                 return@launch
@@ -564,7 +598,10 @@ class FocusViewModel(
     }
 
     fun setYoutubeBlockShorts(value: Boolean) {
-        if (isStrictModeActive.value) return
+        if (isStrictModeActive.value && !value) {
+            actionBlockedMessage.tryEmit("Strict Mode is ON: Can't turn off YouTube Shorts protection.")
+            return
+        }
         youtubeBlockShorts.value = value
         context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
             .edit()
@@ -572,8 +609,46 @@ class FocusViewModel(
             .apply()
     }
 
+    fun setYoutubeShortsLimitMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(0, 12 * 60)
+        if (isStrictModeActive.value && youtubeBlockShorts.value) {
+            val current = youtubeShortsLimitMinutes.value
+            // When Strict Mode is ON, user can make the limit stricter (e.g. 60m -> 30m or -> 0m instant block),
+            // but cannot loosen it (e.g. 0m -> 30m or 30m -> 60m).
+            val isLoosening = (current == 0 && clamped > 0) || (current > 0 && clamped > current)
+            if (isLoosening) {
+                actionBlockedMessage.tryEmit("Strict Mode is ON: You can reduce the Shorts time limit, but cannot increase it.")
+                return
+            }
+        }
+        youtubeShortsLimitMinutes.value = clamped
+        youtubeBlockShorts.value = true
+        context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putInt("youtube_shorts_limit_minutes", clamped)
+            .putBoolean("youtube_block_shorts", true)
+            .apply()
+    }
+
+    fun resetYoutubeShortsUsageToday() {
+        if (isStrictModeActive.value) {
+            actionBlockedMessage.tryEmit("Strict Mode is ON: Can't reset today's Shorts scroll timer.")
+            return
+        }
+        val today = TimeUtils.localEpochDay(TrustedClock.now())
+        youtubeShortsUsedSecondsToday.value = 0L
+        context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putLong("youtube_shorts_used_millis_today", 0L)
+            .putLong("youtube_shorts_reset_epoch_day", today)
+            .apply()
+    }
+
     fun setYoutubeStudyMode(value: Boolean) {
-        if (isStrictModeActive.value) return
+        if (isStrictModeActive.value && !value) {
+            actionBlockedMessage.tryEmit("Strict Mode is ON: Can't turn off YouTube Study Mode.")
+            return
+        }
         youtubeStudyMode.value = value
         context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
             .edit()
@@ -582,7 +657,10 @@ class FocusViewModel(
     }
 
     fun setInstagramBlockReels(value: Boolean) {
-        if (isStrictModeActive.value) return
+        if (isStrictModeActive.value && !value) {
+            actionBlockedMessage.tryEmit("Strict Mode is ON: Can't turn off Instagram Reels protection.")
+            return
+        }
         instagramBlockReels.value = value
         context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
             .edit()
@@ -590,8 +668,44 @@ class FocusViewModel(
             .apply()
     }
 
+    fun setInstagramReelsLimitMinutes(minutes: Int) {
+        val clamped = minutes.coerceIn(0, 12 * 60)
+        if (isStrictModeActive.value && instagramBlockReels.value) {
+            val current = instagramReelsLimitMinutes.value
+            val isLoosening = (current == 0 && clamped > 0) || (current > 0 && clamped > current)
+            if (isLoosening) {
+                actionBlockedMessage.tryEmit("Strict Mode is ON: You can reduce the Reels time limit, but cannot increase it.")
+                return
+            }
+        }
+        instagramReelsLimitMinutes.value = clamped
+        instagramBlockReels.value = true
+        context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putInt("instagram_reels_limit_minutes", clamped)
+            .putBoolean("instagram_block_reels", true)
+            .apply()
+    }
+
+    fun resetInstagramReelsUsageToday() {
+        if (isStrictModeActive.value) {
+            actionBlockedMessage.tryEmit("Strict Mode is ON: Can't reset today's Reels scroll timer.")
+            return
+        }
+        val today = TimeUtils.localEpochDay(TrustedClock.now())
+        instagramReelsUsedSecondsToday.value = 0L
+        context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
+            .edit()
+            .putLong("instagram_reels_used_millis_today", 0L)
+            .putLong("instagram_reels_reset_epoch_day", today)
+            .apply()
+    }
+
     fun setSnapchatBlockSpotlight(value: Boolean) {
-        if (isStrictModeActive.value) return
+        if (isStrictModeActive.value && !value) {
+            actionBlockedMessage.tryEmit("Strict Mode is ON: Can't turn off Snapchat Spotlight block.")
+            return
+        }
         snapchatBlockSpotlight.value = value
         context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
             .edit()
@@ -600,12 +714,28 @@ class FocusViewModel(
     }
 
     fun setWhatsappBlockStatus(value: Boolean) {
-        if (isStrictModeActive.value) return
+        if (isStrictModeActive.value && !value) {
+            actionBlockedMessage.tryEmit("Strict Mode is ON: Can't turn off WhatsApp/Telegram Chat-Only Mode.")
+            return
+        }
         whatsappBlockStatus.value = value
         context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
             .edit()
             .putBoolean("whatsapp_block_status", value)
             .apply()
+    }
+
+    private fun refreshShortFormUsageFromPrefs() {
+        val prefs = context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
+        val today = TimeUtils.localEpochDay(TrustedClock.now())
+
+        val ytResetDay = prefs.getLong("youtube_shorts_reset_epoch_day", 0L)
+        val ytUsedMillis = if (ytResetDay != today) 0L else prefs.getLong("youtube_shorts_used_millis_today", 0L)
+        youtubeShortsUsedSecondsToday.value = (ytUsedMillis / 1000L).coerceAtLeast(0L)
+
+        val igResetDay = prefs.getLong("instagram_reels_reset_epoch_day", 0L)
+        val igUsedMillis = if (igResetDay != today) 0L else prefs.getLong("instagram_reels_used_millis_today", 0L)
+        instagramReelsUsedSecondsToday.value = (igUsedMillis / 1000L).coerceAtLeast(0L)
     }
 
     private val dbDailyAnalytics: StateFlow<DailyAnalytics> = repository.allSessions
@@ -866,14 +996,23 @@ class FocusViewModel(
             }
         }
 
-        // Load settings in deterministic order and then track Strict Mode session transitions
+        // Load settings in deterministic order and run one-time v10 Strict Mode reset before UI renders
         viewModelScope.launch(Dispatchers.IO) {
+            try {
+                repository.performOneTimeStrictModeResetV10(context)
+            } catch (e: Exception) {
+                Log.e("FocusViewModel", "Error performing one-time strict mode reset v10", e)
+            }
+
             val prefs = context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
             val savedYoutubeShorts = prefs.getBoolean("youtube_block_shorts", false)
             val savedYoutubeStudy = prefs.getBoolean("youtube_study_mode", false)
             val savedInstagramReels = prefs.getBoolean("instagram_block_reels", false)
             val savedSnapchatSpotlight = prefs.getBoolean("snapchat_block_spotlight", false)
             val savedWhatsappStatus = prefs.getBoolean("whatsapp_block_status", false)
+            val savedYtShortsLimitMin = prefs.getInt("youtube_shorts_limit_minutes", 0)
+            val savedIgReelsLimitMin = prefs.getInt("instagram_reels_limit_minutes", 0)
+
             val migratedToNeonV7 = prefs.getBoolean("migrated_to_neon_black_v7", false)
             val savedAccentTheme = if (!migratedToNeonV7) {
                 prefs.edit()
@@ -892,6 +1031,9 @@ class FocusViewModel(
             instagramBlockReels.value = savedInstagramReels
             snapchatBlockSpotlight.value = savedSnapchatSpotlight
             whatsappBlockStatus.value = savedWhatsappStatus
+            youtubeShortsLimitMinutes.value = savedYtShortsLimitMin
+            instagramReelsLimitMinutes.value = savedIgReelsLimitMin
+            refreshShortFormUsageFromPrefs()
             accentTheme.value = savedAccentTheme
 
             _isInitialized.value = true
@@ -905,72 +1047,19 @@ class FocusViewModel(
                 Log.e("FocusViewModel", "Error syncing morning lock schedule on init", e)
             }
 
-            var wasStrictModeActive = prefs.getBoolean("was_strict_mode_active", false)
             activeSession.collect { session ->
                 if (session == null || !session.isActive) {
                     FocusSoundGenerator.stop()
                 }
-                val now = TrustedClock.now()
-                val isStrictActive = session?.let { it.isActive && it.isStrict && now < it.endTime } ?: false
-
-                if (isStrictActive && !wasStrictModeActive) {
-                    prefs.edit()
-                        .putBoolean("saved_youtube_block_shorts", youtubeBlockShorts.value)
-                        .putBoolean("saved_youtube_study_mode", youtubeStudyMode.value)
-                        .putBoolean("saved_instagram_block_reels", instagramBlockReels.value)
-                        .putBoolean("saved_snapchat_block_spotlight", snapchatBlockSpotlight.value)
-                        .putBoolean("saved_whatsapp_block_status", whatsappBlockStatus.value)
-                        .putBoolean("was_strict_mode_active", true)
-                        .apply()
-                } else if (!isStrictActive && wasStrictModeActive) {
-                    val savedShorts = prefs.getBoolean("saved_youtube_block_shorts", youtubeBlockShorts.value)
-                    val savedStudy = prefs.getBoolean("saved_youtube_study_mode", youtubeStudyMode.value)
-                    val savedReels = prefs.getBoolean("saved_instagram_block_reels", instagramBlockReels.value)
-                    val savedSpotlight = prefs.getBoolean("saved_snapchat_block_spotlight", snapchatBlockSpotlight.value)
-                    val savedWaStatus = prefs.getBoolean("saved_whatsapp_block_status", whatsappBlockStatus.value)
-
-                    youtubeBlockShorts.value = savedShorts
-                    youtubeStudyMode.value = savedStudy
-                    instagramBlockReels.value = savedReels
-                    snapchatBlockSpotlight.value = savedSpotlight
-                    whatsappBlockStatus.value = savedWaStatus
-
-                    prefs.edit()
-                        .putBoolean("youtube_block_shorts", savedShorts)
-                        .putBoolean("youtube_study_mode", savedStudy)
-                        .putBoolean("instagram_block_reels", savedReels)
-                        .putBoolean("snapchat_block_spotlight", savedSpotlight)
-                        .putBoolean("whatsapp_block_status", savedWaStatus)
-                        .putBoolean("was_strict_mode_active", false)
-                        .apply()
-                }
-                wasStrictModeActive = isStrictActive
             }
         }
     }
 
     private fun checkAndCleanupExpiredSession() {
         viewModelScope.launch {
-            val prefs = context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
-            // One-time Strict Mode reset requested by user (v9): turns off Strict Mode and any stuck session
-            // while keeping all Blocked Apps, Long-Term Blocks, Website Blocks, and App Locks 100% intact.
-            if (!prefs.getBoolean("one_time_strict_mode_reset_v9", false)) {
-                prefs.edit()
-                    .putBoolean("one_time_strict_mode_reset_v9", true)
-                    .putBoolean("was_strict_mode_active", false)
-                    .apply()
-                try {
-                    context.getSharedPreferences("trusted_clock", Context.MODE_PRIVATE).edit().clear().apply()
-                } catch (_: Exception) {}
-                try {
-                    repository.saveSetting("strict_bypass_requested_at", "0")
-                    repository.saveSetting("strict_require_password", "false")
-                    repository.saveSetting("banking_pause_enabled", "false")
-                    repository.deactivateStrictModeOverride()
-                    repository.stopActiveSession(status = "Ended Early", force = true)
-                } catch (_: Exception) {}
-                return@launch
-            }
+            try {
+                repository.performOneTimeStrictModeResetV10(context)
+            } catch (_: Exception) {}
 
             val active = repository.getActiveSessionSync()
             val now = TrustedClock.now()
@@ -1008,14 +1097,15 @@ class FocusViewModel(
 
     fun toggleAppBlocked(app: AppInfo) {
         viewModelScope.launch {
-            val active = repository.getActiveSessionSync()
-            val isStrictSessionActive = active?.let { it.isActive && it.isStrict && TrustedClock.now() < it.endTime } ?: false
-            if (isStrictSessionActive) {
-                return@launch
-            }
+            val isStrict = isStrictSessionCurrentlyActive()
             if (app.isBlocked) {
+                if (isStrict) {
+                    actionBlockedMessage.tryEmit("Strict Mode is ON: You can add new blocked apps, but cannot unblock existing apps.")
+                    return@launch
+                }
                 repository.removeBlockedApp(app.packageName)
             } else {
+                // Adding a new blocked app is ALWAYS allowed, even when Strict Mode is ON!
                 repository.addBlockedApp(BlockedApp(app.packageName, app.appName))
             }
         }
@@ -1051,6 +1141,10 @@ class FocusViewModel(
     fun toggleAppLocked(app: AppInfo) {
         viewModelScope.launch {
             if (app.isLocked) {
+                if (isStrictSessionCurrentlyActive()) {
+                    actionBlockedMessage.tryEmit("Strict Mode is ON: Can't remove apps from App Lock while Strict Mode is active.")
+                    return@launch
+                }
                 repository.removeLockedApp(app.packageName)
             } else {
                 repository.addLockedApp(LockedApp(app.packageName, app.appName))
@@ -1060,8 +1154,7 @@ class FocusViewModel(
 
     /** Banking Pause settings are frozen while a Strict Mode session runs (else "add Instagram" would be a bypass). */
     private suspend fun bankingEditsLocked(): Boolean {
-        val active = repository.getActiveSessionSync()
-        return active?.let { it.isActive && it.isStrict && TrustedClock.now() < it.endTime } ?: false
+        return isStrictSessionCurrentlyActive()
     }
 
     fun setBankingPauseEnabled(enabled: Boolean) {
@@ -1142,10 +1235,11 @@ class FocusViewModel(
                     if (active != null && active.isActive && now >= active.endTime) {
                         repository.stopActiveSession("Expired")
                     }
+                    refreshShortFormUsageFromPrefs()
                 } catch (e: Exception) {
                     Log.e("FocusViewModel", "Error deactivating expired blocks", e)
                 }
-                kotlinx.coroutines.delay(10000L)
+                kotlinx.coroutines.delay(2000L)
             }
         }
     }
@@ -1179,7 +1273,10 @@ class FocusViewModel(
         return clean.trim()
     }
 
-    // Long Term Block operations
+    // Long Term Block operations:
+    // - When Strict Mode is ON: user CAN add any new App, Website, or Daily Quota block,
+    //   but CANNOT remove or edit/loosen existing blocks.
+    // - When Strict Mode is OFF: user CAN add, edit, and remove any block freely (to fix mistakes/typos).
     fun addLongTermBlock(
         type: String,
         target: String,
@@ -1190,11 +1287,31 @@ class FocusViewModel(
         dailyLimitSeconds: Long? = null
     ) {
         viewModelScope.launch {
-            if (isRulesEditingLocked()) {
-                actionBlockedMessage.tryEmit("Can't add new blocks while a Strict Mode session is running. Rule changes are locked until it ends.")
+            val isStrict = isStrictSessionCurrentlyActive()
+            val now = TrustedClock.now()
+            val existingForTarget = repository.getAllLongTermBlocksList().firstOrNull {
+                it.type == type && it.target.equals(target, ignoreCase = true) && it.isActive && now <= it.endDate
+            }
+            if (existingForTarget != null && isStrict) {
+                val endDateShortened = endDate < existingForTarget.endDate
+                val quotaLoosened = (existingForTarget.dailyLimitSeconds == null && dailyLimitSeconds != null) ||
+                    (existingForTarget.dailyLimitSeconds != null && dailyLimitSeconds != null && dailyLimitSeconds > existingForTarget.dailyLimitSeconds)
+                if (endDateShortened || quotaLoosened) {
+                    actionBlockedMessage.tryEmit("Strict Mode is ON: Cannot shorten or loosen an already active block for $targetLabel.")
+                    return@launch
+                }
+                repository.addLongTermBlock(
+                    existingForTarget.copy(
+                        reason = reason.ifBlank { existingForTarget.reason },
+                        endDate = maxOf(endDate, existingForTarget.endDate),
+                        dailyLimitSeconds = dailyLimitSeconds
+                    )
+                )
                 return@launch
             }
+
             val block = LongTermBlock(
+                id = existingForTarget?.id ?: 0,
                 type = type,
                 target = target,
                 targetLabel = targetLabel,
@@ -1202,23 +1319,70 @@ class FocusViewModel(
                 startDate = startDate,
                 endDate = endDate,
                 isActive = true,
-                dailyLimitSeconds = dailyLimitSeconds
+                dailyLimitSeconds = dailyLimitSeconds,
+                usedSecondsToday = existingForTarget?.usedSecondsToday ?: 0L,
+                usedMillisToday = existingForTarget?.usedMillisToday ?: 0L,
+                lastUsageResetEpochDay = existingForTarget?.lastUsageResetEpochDay ?: 0L
             )
             repository.addLongTermBlock(block)
         }
     }
 
-    fun removeLongTermBlock(id: Int) {
+    fun updateLongTermBlock(
+        id: Int,
+        type: String,
+        target: String,
+        targetLabel: String,
+        reason: String,
+        startDate: Long,
+        endDate: Long,
+        dailyLimitSeconds: Long? = null
+    ) {
         viewModelScope.launch {
-            if (isRulesEditingLocked()) {
-                actionBlockedMessage.tryEmit("Can't remove blocks while a Strict Mode session is running. Rule changes are locked until it ends.")
+            if (isStrictSessionCurrentlyActive()) {
+                actionBlockedMessage.tryEmit("Strict Mode is ON: You cannot edit existing blocks while Strict Mode is active.")
                 return@launch
             }
-            val block = repository.getLongTermBlockById(id)
-            val now = TrustedClock.now()
-            if (block != null && now >= block.startDate && now <= block.endDate && block.isActive) {
-                Log.w("FocusViewModel", "Cannot delete active long-term app block!")
-                actionBlockedMessage.tryEmit("This block is currently active and can't be deleted until it ends.")
+            val existing = repository.getLongTermBlockById(id)
+            if (type == "APP") {
+                val preserveUsage = existing != null && existing.target == target
+                val updated = LongTermBlock(
+                    id = if (existing != null) id else 0,
+                    type = "APP",
+                    target = target,
+                    targetLabel = targetLabel,
+                    reason = reason,
+                    startDate = startDate,
+                    endDate = endDate,
+                    isActive = TrustedClock.now() < endDate,
+                    dailyLimitSeconds = dailyLimitSeconds,
+                    usedSecondsToday = if (preserveUsage) existing!!.usedSecondsToday else 0L,
+                    usedMillisToday = if (preserveUsage) existing!!.usedMillisToday else 0L,
+                    lastUsageResetEpochDay = if (preserveUsage) existing!!.lastUsageResetEpochDay else 0L
+                )
+                repository.addLongTermBlock(updated)
+            } else {
+                if (existing != null) {
+                    repository.removeLongTermBlock(id)
+                }
+                val cleaned = cleanDomain(target)
+                repository.addWebsiteBlock(
+                    WebsiteBlock(
+                        domain = cleaned,
+                        reason = reason,
+                        startDate = startDate,
+                        endDate = endDate,
+                        isActive = TrustedClock.now() < endDate
+                    )
+                )
+            }
+        }
+    }
+
+    fun removeLongTermBlock(id: Int) {
+        viewModelScope.launch {
+            if (isStrictSessionCurrentlyActive()) {
+                actionBlockedMessage.tryEmit("Strict Mode is ON: You can add new blocks, but cannot remove blocks while Strict Mode is active.")
                 return@launch
             }
             repository.removeLongTermBlock(id)
@@ -1227,33 +1391,81 @@ class FocusViewModel(
 
     fun addWebsiteBlock(domain: String, reason: String, startDate: Long, endDate: Long) {
         viewModelScope.launch {
-            if (isRulesEditingLocked()) {
-                actionBlockedMessage.tryEmit("Can't add new blocks while a Strict Mode session is running. Rule changes are locked until it ends.")
+            val cleaned = cleanDomain(domain)
+            if (cleaned.isBlank()) return@launch
+            val isStrict = isStrictSessionCurrentlyActive()
+            val now = TrustedClock.now()
+            val existing = repository.getAllWebsiteBlocksList().firstOrNull {
+                it.domain.equals(cleaned, ignoreCase = true) && it.isActive && now <= it.endDate
+            }
+            if (existing != null && isStrict && endDate < existing.endDate) {
+                actionBlockedMessage.tryEmit("Strict Mode is ON: Cannot shorten an already active website block for $cleaned.")
                 return@launch
             }
-            val cleaned = cleanDomain(domain)
             val block = WebsiteBlock(
+                id = existing?.id ?: 0,
                 domain = cleaned,
                 reason = reason,
                 startDate = startDate,
-                endDate = endDate,
+                endDate = if (existing != null && isStrict) maxOf(endDate, existing.endDate) else endDate,
                 isActive = true
             )
             repository.addWebsiteBlock(block)
         }
     }
 
-    fun removeWebsiteBlock(id: Int) {
+    fun updateWebsiteBlock(
+        id: Int,
+        type: String,
+        target: String,
+        targetLabel: String,
+        reason: String,
+        startDate: Long,
+        endDate: Long,
+        dailyLimitSeconds: Long? = null
+    ) {
         viewModelScope.launch {
-            if (isRulesEditingLocked()) {
-                actionBlockedMessage.tryEmit("Can't remove blocks while a Strict Mode session is running. Rule changes are locked until it ends.")
+            if (isStrictSessionCurrentlyActive()) {
+                actionBlockedMessage.tryEmit("Strict Mode is ON: You cannot edit existing website blocks while Strict Mode is active.")
                 return@launch
             }
-            val block = repository.getWebsiteBlockById(id)
-            val now = TrustedClock.now()
-            if (block != null && now >= block.startDate && now <= block.endDate && block.isActive) {
-                Log.w("FocusViewModel", "Cannot delete active website block!")
-                actionBlockedMessage.tryEmit("This block is currently active and can't be deleted until it ends.")
+            val existing = repository.getWebsiteBlockById(id)
+            if (type == "WEBSITE") {
+                val cleaned = cleanDomain(target)
+                if (cleaned.isBlank()) return@launch
+                val updated = WebsiteBlock(
+                    id = if (existing != null) id else 0,
+                    domain = cleaned,
+                    reason = reason,
+                    startDate = startDate,
+                    endDate = endDate,
+                    isActive = TrustedClock.now() < endDate
+                )
+                repository.addWebsiteBlock(updated)
+            } else {
+                if (existing != null) {
+                    repository.removeWebsiteBlock(id)
+                }
+                repository.addLongTermBlock(
+                    LongTermBlock(
+                        type = "APP",
+                        target = target,
+                        targetLabel = targetLabel,
+                        reason = reason,
+                        startDate = startDate,
+                        endDate = endDate,
+                        isActive = TrustedClock.now() < endDate,
+                        dailyLimitSeconds = dailyLimitSeconds
+                    )
+                )
+            }
+        }
+    }
+
+    fun removeWebsiteBlock(id: Int) {
+        viewModelScope.launch {
+            if (isStrictSessionCurrentlyActive()) {
+                actionBlockedMessage.tryEmit("Strict Mode is ON: You can add new website blocks, but cannot remove blocks while Strict Mode is active.")
                 return@launch
             }
             repository.removeWebsiteBlock(id)
