@@ -6332,7 +6332,8 @@ private fun ShortFormScrollTimerPanel(
     usedSecondsToday: Long,
     isStrictActive: Boolean,
     onSelectLimitMinutes: (Int) -> Unit,
-    onResetUsageToday: () -> Unit
+    onResetUsageToday: () -> Unit,
+    lastCountInfo: String = ""
 ) {
     var showCustomTimeDialog by remember { mutableStateOf(false) }
 
@@ -6501,6 +6502,13 @@ private fun ShortFormScrollTimerPanel(
                     color = if (isTimeOver) MaterialTheme.colorScheme.error else Color(0xFFFFA630),
                     trackColor = Color(0x18FFFFFF)
                 )
+                if (lastCountInfo.isNotBlank()) {
+                    Text(
+                        text = "Last counted: $lastCountInfo",
+                        fontSize = 9.5.sp,
+                        color = Color.White.copy(alpha = 0.45f)
+                    )
+                }
                 if (!isStrictActive && usedSecondsToday > 0L) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -6603,10 +6611,12 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
     val youtubeEnabled by viewModel.youtubeBlockShorts.collectAsStateWithLifecycle()
     val youtubeShortsLimitMin by viewModel.youtubeShortsLimitMinutes.collectAsStateWithLifecycle()
     val youtubeShortsUsedSecs by viewModel.youtubeShortsUsedSecondsToday.collectAsStateWithLifecycle()
+    val youtubeShortsLastInfo by viewModel.youtubeShortsLastCountInfo.collectAsStateWithLifecycle()
 
     val instagramEnabled by viewModel.instagramBlockReels.collectAsStateWithLifecycle()
     val instagramReelsLimitMin by viewModel.instagramReelsLimitMinutes.collectAsStateWithLifecycle()
     val instagramReelsUsedSecs by viewModel.instagramReelsUsedSecondsToday.collectAsStateWithLifecycle()
+    val instagramReelsLastInfo by viewModel.instagramReelsLastCountInfo.collectAsStateWithLifecycle()
 
     val youtubeStudyEnabled by viewModel.youtubeStudyMode.collectAsStateWithLifecycle()
     val snapchatEnabled by viewModel.snapchatBlockSpotlight.collectAsStateWithLifecycle()
@@ -6709,6 +6719,7 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
                         title = "YouTube Shorts",
                         limitMinutes = youtubeShortsLimitMin,
                         usedSecondsToday = youtubeShortsUsedSecs,
+                        lastCountInfo = youtubeShortsLastInfo,
                         isStrictActive = isStrictActive,
                         onSelectLimitMinutes = { mins -> viewModel.setYoutubeShortsLimitMinutes(mins) },
                         onResetUsageToday = { viewModel.resetYoutubeShortsUsageToday() }
@@ -6773,6 +6784,7 @@ fun ContentLevelBlockingCard(viewModel: FocusViewModel) {
                         title = "Instagram Reels",
                         limitMinutes = instagramReelsLimitMin,
                         usedSecondsToday = instagramReelsUsedSecs,
+                        lastCountInfo = instagramReelsLastInfo,
                         isStrictActive = isStrictActive,
                         onSelectLimitMinutes = { mins -> viewModel.setInstagramReelsLimitMinutes(mins) },
                         onResetUsageToday = { viewModel.resetInstagramReelsUsageToday() }

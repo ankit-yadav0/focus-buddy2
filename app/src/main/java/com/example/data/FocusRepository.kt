@@ -57,13 +57,35 @@ class FocusRepository(
      * Immediately turns off any active Strict Mode session, Morning Lock, or scheduled Strict session
      * while leaving all Blocked Apps, Long-Term Blocks, Website Blocks, Blocked Keywords, and App Locks 100% untouched.
      */
-    suspend fun performOneTimeStrictModeResetV10(context: Context): Boolean = sessionMutex.withLock {
+    /**
+     * Runs once for EVERY freshly installed / updated APK (the package's lastUpdateTime changes each time):
+     * Strict Mode is switched off (active strict session ended, strict schedules, morning lock and banking
+     * pause settings off), while every blocked website, blocked app, locked app and long-term block stays
+     * exactly as it was. Nothing needs to be bumped by hand for a new build.
+     */
+    suspend fun resetStrictModeOnNewInstall(context: Context): Boolean = sessionMutex.withLock {
         val prefs = context.getSharedPreferences("focuss_buddy_settings", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("one_time_strict_mode_reset_v10", false)) {
+
+        // One-time clean start for the Shorts / Reels timers: the numbers saved by the old, over-counting
+        // tracker are wrong, so today's counters start again from zero (once).
+        if (!prefs.getBoolean("shortform_counter_reset_v2", false)) {
+            prefs.edit()
+                .putLong("youtube_shorts_used_millis_today", 0L)
+                .putLong("instagram_reels_used_millis_today", 0L)
+                .putBoolean("shortform_counter_reset_v2", true)
+                .apply()
+        }
+
+        val installStamp = try {
+            context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        } catch (e: Exception) {
+            0L
+        }
+        if (installStamp <= 0L || prefs.getLong("strict_reset_install_stamp", -1L) == installStamp) {
             return@withLock false
         }
         prefs.edit()
-            .putBoolean("one_time_strict_mode_reset_v10", true)
+            .putLong("strict_reset_install_stamp", installStamp)
             .putBoolean("was_strict_mode_active", false)
             .apply()
         try {

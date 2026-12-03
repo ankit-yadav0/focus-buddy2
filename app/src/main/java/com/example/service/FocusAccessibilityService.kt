@@ -56,6 +56,14 @@ class FocusAccessibilityService : AccessibilityService() {
         // Minimum spacing between processed TYPE_WINDOW_CONTENT_CHANGED events.
         private const val CONTENT_CHANGED_THROTTLE_MS = 300L
 
+        // Shorts/Reels timer: one tick per second. A single tick can never credit more than
+        // SHORT_FORM_MAX_CREDIT_MS, so a stalled coroutine or a phone nap can't dump minutes of
+        // "scrolling" into the counter.
+        private const val SHORT_FORM_TICK_MS = 1_000L
+        private const val SHORT_FORM_MAX_CREDIT_MS = 2_000L
+        // Consecutive ticks without a verified Shorts/Reels screen before the timer stops.
+        private const val SHORT_FORM_MAX_UNVERIFIED_TICKS = 4
+
         // Safety-net cap on how long the instant-block overlay can stay up if
         // BlockActivity never calls dismissInstantOverlay() (e.g. it fails to launch).
         private const val OVERLAY_SAFETY_TIMEOUT_MS = 4_000L
@@ -167,10 +175,10 @@ class FocusAccessibilityService : AccessibilityService() {
     // Daily time-quota tracking for YouTube Shorts & Instagram Reels scrolling
     private var shortFormTrackingKey: String? = null // "youtube_shorts" or "instagram_reels"
     private var shortFormTrackingPackage: String? = null
-    private var shortFormTrackingStartMs: Long = 0L
     private var shortFormTickerJob: Job? = null
     private val shortFormMutex = Mutex()
-    private val shortFormAccountedUntil = HashMap<String, Long>()
+    // Debug aid shown on the timer card: what the last Shorts/Reels check matched on screen.
+    private var shortFormLastMatchInfo: String = ""
 
     private var screenOffReceiverRegistered = false
     private val screenOffReceiver = object : android.content.BroadcastReceiver() {
@@ -218,7 +226,7 @@ class FocusAccessibilityService : AccessibilityService() {
             // Run one-time v10 Strict Mode reset immediately on service startup
             serviceScope.launch(Dispatchers.IO) {
                 try {
-                    val didReset = repository.performOneTimeStrictModeResetV10(applicationContext)
+                    val didReset = repository.resetStrictModeOnNewInstall(applicationContext)
                     if (didReset) {
                         isSessionActive = false
                         isSessionStrict = false
@@ -1073,13 +1081,13 @@ class FocusAccessibilityService : AccessibilityService() {
             val ytStudyMode = prefs.getBoolean("youtube_study_mode", false)
 
             if (packageName == "com.google.android.youtube" && (ytShortsEnabled || ytStudyMode)) {
-                val hasShortsClass = event.className?.toString()?.lowercase()?.contains("shorts") == true ||
-                                     event.className?.toString()?.lowercase()?.contains("reel") == true
-                val hasShortsId = checkNodeForShortsSpecifics(nodeToUse)
-                val hasShortsDescription = screenTexts.any {
-                    it.contains("shorts player", ignoreCase = true) || it.contains("reel player", ignoreCase = true)
-                }
-                val isShortsDetected = hasShortsDescription || hasShortsId || hasShortsClass
+                // Judge the screen only when YouTube's own window is the one in front, so a background
+                // YouTube event (notification, prefetch) is never matched against another app's screen.
+                val youtubeInFront = nodeToUse != null && nodeToUse.packageName?.toString() == packageName
+                // The old "event class name contains shorts/reel" shortcut is gone on purpose: it fired for
+                // any view whose class name mentioned "reel" (e.g. Shorts shelves in the Home feed) and made
+                // the timer count while you were just browsing YouTube.
+                val isShortsDetected = youtubeInFront && isYoutubeShortsOnScreen(nodeToUse, screenTexts)
 
                 if (isShortsDetected) {
                     if (ytShortsEnabled && ytShortsLimitMin > 0) {
@@ -1105,7 +1113,7 @@ class FocusAccessibilityService : AccessibilityService() {
                         triggerContentBlockActivity(packageName, "YouTube Shorts", endTs)
                         return
                     }
-                } else if (nodeToUse != null && shortFormTrackingKey == "youtube_shorts") {
+                } else if (youtubeInFront && shortFormTrackingKey == "youtube_shorts") {
                     stopShortFormTrackingAndPersist()
                 }
 
@@ -1188,7 +1196,8 @@ class FocusAccessibilityService : AccessibilityService() {
             val igReelsEnabled = prefs.getBoolean("instagram_block_reels", false)
             val igReelsLimitMin = prefs.getInt("instagram_reels_limit_minutes", 0)
             if (packageName == "com.instagram.android" && igReelsEnabled) {
-                val isReels = isInstagramReelsActive(nodeToUse, event.className?.toString())
+                val instagramInFront = nodeToUse != null && nodeToUse.packageName?.toString() == packageName
+                val isReels = instagramInFront && isInstagramReelsActive(nodeToUse, event.className?.toString())
                 if (isReels) {
                     if (igReelsLimitMin > 0) {
                         val usedMillis = getShortFormUsedMillisToday("instagram_reels")
@@ -1213,7 +1222,7 @@ class FocusAccessibilityService : AccessibilityService() {
                         triggerContentBlockActivity(packageName, "Instagram Reels", endTs)
                         return
                     }
-                } else if (nodeToUse != null && shortFormTrackingKey == "instagram_reels") {
+                } else if (instagramInFront && shortFormTrackingKey == "instagram_reels") {
                     stopShortFormTrackingAndPersist()
                 }
             }
@@ -1326,6 +1335,27 @@ class FocusAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** True only while the screen is on and the phone is unlocked (someone can actually be scrolling). */
+    private fun isPhoneInUse(): Boolean {
+        return try {
+            val pm = getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager
+            val km = getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            val screenOn = pm?.isInteractive ?: true
+            val locked = km?.isKeyguardLocked ?: false
+            screenOn && !locked
+        } catch (e: Exception) {
+            true
+        }
+    }
+
+    /**
+     * How the Shorts/Reels timer counts (rewritten to stop over-counting):
+     *  - Time is credited one tick (1s) at a time, and ONLY on a tick where the Shorts / Reels screen is
+     *    verified on screen right now. One tick can never credit more than SHORT_FORM_MAX_CREDIT_MS.
+     *  - Nothing is credited while the screen is off / locked, while another app is in front (phone calls,
+     *    keyboard and system dialogs included), or when Shorts / Reels isn't visible.
+     *  - There is no retroactive crediting when tracking stops.
+     */
     private fun startShortFormTracking(key: String, pkg: String, label: String) {
         if (shortFormTrackingKey == key && shortFormTickerJob?.isActive == true) {
             return
@@ -1335,56 +1365,71 @@ class FocusAccessibilityService : AccessibilityService() {
         }
         shortFormTrackingKey = key
         shortFormTrackingPackage = pkg
-        shortFormTrackingStartMs = TrustedClock.now()
 
         shortFormTickerJob?.cancel()
         shortFormTickerJob = serviceScope.launch {
+            var lastTickRealtime = android.os.SystemClock.elapsedRealtime()
+            var unverifiedTicks = 0
             while (true) {
-                delay(1_000L)
+                delay(SHORT_FORM_TICK_MS)
+                val nowRealtime = android.os.SystemClock.elapsedRealtime()
+                val sinceLastTick = nowRealtime - lastTickRealtime
+                lastTickRealtime = nowRealtime
+
                 val currentKey = shortFormTrackingKey ?: break
                 val currentPkg = shortFormTrackingPackage ?: break
-                val currentStart = shortFormTrackingStartMs
 
-                // Verify the user is still inside YouTube Shorts or Instagram Reels
+                // Screen off or phone locked: nobody is scrolling. Stop right away.
+                if (!isPhoneInUse()) {
+                    stopShortFormTrackingAndPersist()
+                    break
+                }
+
+                // Is the Shorts / Reels screen really in front of the user right now?
+                var verified = false
+                var leftTheApp = false
                 val root = try { rootInActiveWindow } catch (e: Exception) { null }
                 if (root != null) {
                     val fgPkg = root.packageName?.toString()
-                    if (fgPkg != null && fgPkg != currentPkg && !isTransientSystemPackage(fgPkg)) {
-                        @Suppress("DEPRECATION")
-                        root.recycle()
-                        stopShortFormTrackingAndPersist()
-                        break
-                    }
                     if (fgPkg == currentPkg) {
-                        val stillInShortForm = if (currentKey == "youtube_shorts") {
-                            val texts = mutableListOf<String>()
-                            collectScreenText(root, texts, 0)
-                            checkNodeForShortsSpecifics(root) || texts.any {
-                                it.contains("shorts player", ignoreCase = true) || it.contains("reel player", ignoreCase = true)
-                            }
+                        verified = if (currentKey == "youtube_shorts") {
+                            isYoutubeShortsOnScreen(root, null)
                         } else {
                             isInstagramReelsActive(root, null)
                         }
-                        @Suppress("DEPRECATION")
-                        root.recycle()
-                        if (!stillInShortForm) {
-                            stopShortFormTrackingAndPersist()
-                            break
-                        }
-                    } else {
-                        @Suppress("DEPRECATION")
-                        root.recycle()
+                    } else if (fgPkg != null && !isTransientSystemPackage(fgPkg)) {
+                        leftTheApp = true // a different app is in front
                     }
+                    @Suppress("DEPRECATION")
+                    root.recycle()
                 }
 
-                val limitMin = persistShortFormProgress(currentKey, currentStart)
+                if (leftTheApp) {
+                    stopShortFormTrackingAndPersist()
+                    break
+                }
+
+                if (!verified) {
+                    // Credit nothing for this tick. Tolerate a few in a row (the screen tree can be briefly
+                    // empty during a swipe or transition), then stop.
+                    unverifiedTicks++
+                    if (unverifiedTicks >= SHORT_FORM_MAX_UNVERIFIED_TICKS) {
+                        stopShortFormTrackingAndPersist()
+                        break
+                    }
+                    continue
+                }
+                unverifiedTicks = 0
+
+                val creditMs = sinceLastTick.coerceIn(0L, SHORT_FORM_MAX_CREDIT_MS)
+                val limitMin = addShortFormUsage(currentKey, creditMs)
                 if (limitMin != null && limitMin > 0) {
                     shortFormTrackingKey = null
                     shortFormTrackingPackage = null
                     shortFormTickerJob = null
                     triggerContentBlockActivity(
                         currentPkg,
-                        "$label • Daily Limit (${formatMinutesLabel(limitMin)}) Over",
+                        "$label \u2022 Daily Limit (${formatMinutesLabel(limitMin)}) Over",
                         getEndOfTodayTrustedMillis(TrustedClock.now())
                     )
                     break
@@ -1394,31 +1439,25 @@ class FocusAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Persists elapsed short-form scrolling milliseconds and returns the limit in minutes
-     * if the daily limit has just been reached/exceeded (or null if still within limit).
+     * Adds [creditMs] (one verified tick) to today's counter and returns the limit in minutes
+     * if the daily limit has just been reached/exceeded (or null if still within the limit).
      */
-    private suspend fun persistShortFormProgress(key: String, startMs: Long): Int? {
-        val windowEnd = TrustedClock.now()
+    private suspend fun addShortFormUsage(key: String, creditMs: Long): Int? {
         return shortFormMutex.withLock {
-            val accountedUntil = shortFormAccountedUntil[key] ?: 0L
-            val elapsedMillis = (windowEnd - maxOf(startMs, accountedUntil)).coerceAtLeast(0L)
-            shortFormAccountedUntil[key] = maxOf(windowEnd, accountedUntil)
-
             val prefs = getSharedPreferences("focuss_buddy_settings", MODE_PRIVATE)
             val limitMinutes = prefs.getInt("${key}_limit_minutes", 0)
             val today = currentEpochDay()
             val resetDay = prefs.getLong("${key}_reset_epoch_day", 0L)
             val baseMillis = if (resetDay != today) 0L else prefs.getLong("${key}_used_millis_today", 0L).coerceAtLeast(0L)
-            val newMillis = baseMillis + elapsedMillis
+            val newMillis = baseMillis + creditMs.coerceIn(0L, SHORT_FORM_MAX_CREDIT_MS)
+            val stamp = java.text.SimpleDateFormat("dd MMM, hh:mm:ss a", java.util.Locale.getDefault())
+                .format(java.util.Date())
 
             prefs.edit()
                 .putLong("${key}_used_millis_today", newMillis)
                 .putLong("${key}_reset_epoch_day", today)
+                .putString("${key}_last_count_info", "$stamp \u2022 $shortFormLastMatchInfo")
                 .apply()
-
-            if (shortFormTrackingKey == key) {
-                shortFormTrackingStartMs = windowEnd
-            }
 
             if (limitMinutes > 0 && newMillis >= limitMinutes * 60_000L) {
                 limitMinutes
@@ -1428,34 +1467,25 @@ class FocusAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Stops the Shorts/Reels timer. Usage is already saved tick by tick, so nothing is credited here. */
     private fun stopShortFormTrackingAndPersist() {
         shortFormTickerJob?.cancel()
         shortFormTickerJob = null
-
-        val key = shortFormTrackingKey
-        val startMs = shortFormTrackingStartMs
-
         shortFormTrackingKey = null
         shortFormTrackingPackage = null
-
-        if (key != null) {
-            serviceScope.launch {
-                try {
-                    persistShortFormProgress(key, startMs)
-                } catch (e: Exception) {
-                    Log.e("FocusService", "Error persisting short-form scroll progress", e)
-                }
-            }
-        }
     }
 
     private fun isInstagramReelsActive(root: AccessibilityNodeInfo?, eventClassName: String?): Boolean {
         val cls = eventClassName?.lowercase() ?: ""
-        if (cls.contains("clips") || cls.contains("reels")) return true
+        if (cls.contains("clips") || cls.contains("reels")) {
+            shortFormLastMatchInfo = "class: $cls"
+            return true
+        }
         if (root == null) return false
+        // Full-screen Reels viewer only (a feed post, thumbnail or profile grid is never this big).
         if (checkNodeForReelsSpecifics(root)) return true
-        if (checkNodeForIdKeyword(root, "clips") || checkNodeForIdKeyword(root, "reels")) return true
-        if (isSelectedTabMatching(root, "Reels")) return true
+        // The Reels tab of the bottom navigation bar is selected.
+        if (isReelsBottomTabSelected(root)) return true
         return false
     }
     // --------------------------------------------------------------------------
@@ -2472,38 +2502,98 @@ class FocusAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun checkNodeForShortsSpecifics(node: AccessibilityNodeInfo?): Boolean {
-        if (node == null) return false
+    /** True when the on-screen part of [node] covers at least the given fractions of the screen. */
+    private fun isLargeOnScreen(node: AccessibilityNodeInfo, minWidthFrac: Float, minHeightFrac: Float): Boolean {
+        val metrics = resources.displayMetrics
+        val bounds = android.graphics.Rect()
+        node.getBoundsInScreen(bounds)
+        if (bounds.isEmpty()) return false
+        val visibleWidth = minOf(bounds.right, metrics.widthPixels) - maxOf(bounds.left, 0)
+        val visibleHeight = minOf(bounds.bottom, metrics.heightPixels) - maxOf(bounds.top, 0)
+        return visibleWidth >= metrics.widthPixels * minWidthFrac &&
+            visibleHeight >= metrics.heightPixels * minHeightFrac
+    }
+
+    /**
+     * Looks for a visible node whose view-id passes [idMatches] AND that is big enough on screen.
+     * The size check is what keeps small Shorts/Reels thumbnails, shelves and chips (Home feed,
+     * search, profile grids) from being mistaken for the full-screen Shorts/Reels player.
+     */
+    private fun hasLargeVisibleNodeWithId(
+        node: AccessibilityNodeInfo?,
+        minWidthFrac: Float,
+        minHeightFrac: Float,
+        depth: Int = 0,
+        idMatches: (String) -> Boolean
+    ): Boolean {
+        if (node == null || depth > 60) return false
         if (node.isVisibleToUser) {
             val id = node.viewIdResourceName?.lowercase() ?: ""
-            if (id.contains("shorts_player") || id.contains("shorts_video") || id.contains("shorts_reel") || id.contains("reel_player") || id.contains("reel_recycler")) {
+            if (id.isNotEmpty() && idMatches(id) && isLargeOnScreen(node, minWidthFrac, minHeightFrac)) {
+                val r = android.graphics.Rect()
+                node.getBoundsInScreen(r)
+                shortFormLastMatchInfo = "${id.substringAfter(":id/")} ${r.width()}x${r.height()}"
                 return true
             }
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = checkNodeForShortsSpecifics(child)
+            val found = hasLargeVisibleNodeWithId(child, minWidthFrac, minHeightFrac, depth + 1, idMatches)
             child.recycle()
             if (found) return true
         }
         return false
     }
 
+    private fun checkNodeForShortsSpecifics(node: AccessibilityNodeInfo?): Boolean {
+        return hasLargeVisibleNodeWithId(node, 0.8f, 0.2f) { id ->
+            id.contains("shorts_player") || id.contains("shorts_video") || id.contains("shorts_reel") ||
+                id.contains("reel_player") || id.contains("reel_recycler")
+        }
+    }
+
+    /** True when the YouTube Shorts player is on screen (by view-id + size, or by its "Shorts player" label). */
+    private fun isYoutubeShortsOnScreen(root: AccessibilityNodeInfo?, texts: List<String>?): Boolean {
+        if (root == null) return false
+        if (checkNodeForShortsSpecifics(root)) return true
+        val visibleTexts = texts ?: mutableListOf<String>().also { collectScreenText(root, it, 0) }
+        val labelHit = visibleTexts.firstOrNull {
+            it.contains("shorts player", ignoreCase = true) || it.contains("reel player", ignoreCase = true)
+        }
+        if (labelHit != null) {
+            shortFormLastMatchInfo = "label: ${labelHit.take(40)}"
+            return true
+        }
+        return false
+    }
+
     private fun checkNodeForReelsSpecifics(node: AccessibilityNodeInfo?): Boolean {
-        if (node == null) return false
-        if (node.isVisibleToUser) {
-            val id = node.viewIdResourceName?.lowercase() ?: ""
-            if ((id.contains("clips_video_container") || id.contains("clips_viewer") || id.contains("reel_viewer") || id.contains("reels_viewer") || id.contains("clips_pager")) &&
+        return hasLargeVisibleNodeWithId(node, 0.85f, 0.70f) { id ->
+            (id.contains("clips") || id.contains("reels") || id.contains("reel_viewer")) &&
                 !id.contains("tab") && !id.contains("button") && !id.contains("icon") && !id.contains("tray")
-            ) {
-                return true
+        }
+    }
+
+    /** The Reels tab in Instagram's bottom navigation bar is selected (not a "Reels" sub-tab on a profile). */
+    private fun isReelsBottomTabSelected(node: AccessibilityNodeInfo?): Boolean {
+        if (node == null) return false
+        if (node.isSelected && node.isVisibleToUser) {
+            val text = node.text?.toString() ?: ""
+            val desc = node.contentDescription?.toString() ?: ""
+            if (text.contains("Reels", ignoreCase = true) || desc.contains("Reels", ignoreCase = true)) {
+                val bounds = android.graphics.Rect()
+                node.getBoundsInScreen(bounds)
+                if (bounds.centerY() >= resources.displayMetrics.heightPixels * 0.80f) {
+                    shortFormLastMatchInfo = "bottom tab: Reels"
+                    return true
+                }
             }
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
-            val found = checkNodeForReelsSpecifics(child)
+            val matched = isReelsBottomTabSelected(child)
             child.recycle()
-            if (found) return true
+            if (matched) return true
         }
         return false
     }

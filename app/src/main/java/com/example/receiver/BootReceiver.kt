@@ -52,7 +52,7 @@ class BootReceiver : BroadcastReceiver() {
                     // If this is the new APK install (or first boot after installing v10), clear Strict Mode immediately
                     // while keeping all blocked websites, blocked apps, and long-term blocks 100% intact.
                     try {
-                        repository?.performOneTimeStrictModeResetV10(context)
+                        repository?.resetStrictModeOnNewInstall(context)
                     } catch (e: Exception) {
                         Log.e("BootReceiver", "Error running one-time strict mode reset v10", e)
                     }

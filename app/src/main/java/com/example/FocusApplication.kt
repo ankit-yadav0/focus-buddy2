@@ -18,7 +18,7 @@ class FocusApplication : Application() {
         instance = this
         appScope.launch {
             try {
-                repository.performOneTimeStrictModeResetV10(this@FocusApplication)
+                repository.resetStrictModeOnNewInstall(this@FocusApplication)
             } catch (_: Exception) {}
         }
     }

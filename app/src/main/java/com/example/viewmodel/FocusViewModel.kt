@@ -100,6 +100,9 @@ class FocusViewModel(
     val youtubeShortsUsedSecondsToday = MutableStateFlow(0L)
     val instagramReelsLimitMinutes = MutableStateFlow(0)
     val instagramReelsUsedSecondsToday = MutableStateFlow(0L)
+    // Debug aid: when / why the service last added time to the Shorts / Reels timer.
+    val youtubeShortsLastCountInfo = MutableStateFlow("")
+    val instagramReelsLastCountInfo = MutableStateFlow("")
 
     // Offline Focus Sound Generator state
     val focusSoundMode: StateFlow<FocusSoundGenerator.SoundMode> = FocusSoundGenerator.activeMode
@@ -736,6 +739,9 @@ class FocusViewModel(
         val igResetDay = prefs.getLong("instagram_reels_reset_epoch_day", 0L)
         val igUsedMillis = if (igResetDay != today) 0L else prefs.getLong("instagram_reels_used_millis_today", 0L)
         instagramReelsUsedSecondsToday.value = (igUsedMillis / 1000L).coerceAtLeast(0L)
+
+        youtubeShortsLastCountInfo.value = prefs.getString("youtube_shorts_last_count_info", "") ?: ""
+        instagramReelsLastCountInfo.value = prefs.getString("instagram_reels_last_count_info", "") ?: ""
     }
 
     private val dbDailyAnalytics: StateFlow<DailyAnalytics> = repository.allSessions
@@ -999,7 +1005,7 @@ class FocusViewModel(
         // Load settings in deterministic order and run one-time v10 Strict Mode reset before UI renders
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                repository.performOneTimeStrictModeResetV10(context)
+                repository.resetStrictModeOnNewInstall(context)
             } catch (e: Exception) {
                 Log.e("FocusViewModel", "Error performing one-time strict mode reset v10", e)
             }
@@ -1058,7 +1064,7 @@ class FocusViewModel(
     private fun checkAndCleanupExpiredSession() {
         viewModelScope.launch {
             try {
-                repository.performOneTimeStrictModeResetV10(context)
+                repository.resetStrictModeOnNewInstall(context)
             } catch (_: Exception) {}
 
             val active = repository.getActiveSessionSync()
